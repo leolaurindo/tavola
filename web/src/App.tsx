@@ -8,13 +8,15 @@ import type { ServerInfo } from './api.ts'
 import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
+import { getMessages, loadInitialLocale } from './i18n.ts'
+import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 
 const client = createClient('/api')
 
-const formatTime = (ts: number) =>
-  new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const formatTime = (ts: number, locale: Locale) =>
+  new Date(ts).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 const loadStoredHandle = (): string => {
   try {
@@ -65,6 +67,8 @@ export const App = () => {
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, number>>(loadCollapsedThreads)
   const [expandedUnreadAfter, setExpandedUnreadAfter] = useState<Record<string, number>>({})
   const [theme, setTheme] = useState<'system' | 'dark' | 'light'>('system')
+  const [locale, setLocale] = useState<Locale>(loadInitialLocale)
+  const t = getMessages(locale)
 
   const feedRef = useRef<HTMLDivElement | null>(null)
   const activeChannelRef = useRef(activeChannelId)
@@ -73,6 +77,15 @@ export const App = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    document.documentElement.lang = locale
+    try {
+      localStorage.setItem('tavola:locale', locale)
+    } catch {
+      // Storage unavailable in private contexts.
+    }
+  }, [locale])
 
   useEffect(() => {
     if (!myHandle) return
@@ -281,7 +294,7 @@ export const App = () => {
       key: '__all__',
       handle: 'all',
       provider: 'all',
-      subtitle: 'Everyone in this channel',
+      subtitle: t.allInChannelSub,
     })
 
     for (const actor of actors) {
@@ -299,7 +312,7 @@ export const App = () => {
     }
 
     return list
-  }, [channelActors, actors, activeChannelId, normalizedMe])
+  }, [channelActors, actors, activeChannelId, normalizedMe, t.allInChannelSub])
 
   const knownMentionHandles = useMemo(() => {
     const set = new Set<string>(['all', 'everyone'])
@@ -356,6 +369,10 @@ export const App = () => {
     setTheme((prev) => (prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system'))
   }
 
+  const toggleLocale = () => {
+    setLocale((prev) => (prev === 'en' ? 'pt-BR' : 'en'))
+  }
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -363,18 +380,23 @@ export const App = () => {
           <div className="brand-title">
             <span
               className={`brand-dot ${connected ? '' : 'offline'}`}
-              title={connected ? 'Connected via SSE' : 'Reconnecting...'}
+              title={connected ? t.connectedSse : t.reconnecting}
             />
             <span>Távola</span>
           </div>
-          <button type="button" className="btn ghost" onClick={cycleTheme} title="Toggle theme">
-            {theme === 'system' ? 'Auto' : theme === 'dark' ? 'Dark' : 'Light'}
-          </button>
+          <div style={{ display: 'flex', gap: 2 }}>
+            <button type="button" className="btn ghost" onClick={toggleLocale} title={t.toggleLanguage}>
+              {locale === 'en' ? 'EN' : 'PT'}
+            </button>
+            <button type="button" className="btn ghost" onClick={cycleTheme} title={t.toggleTheme}>
+              {theme === 'system' ? t.themeAuto : theme === 'dark' ? t.themeDark : t.themeLight}
+            </button>
+          </div>
         </div>
 
         <div className="sidebar-scroll">
           <div className="section-header">
-            <span>Channels</span>
+            <span>{t.channels}</span>
             <button type="button" className="btn ghost" onClick={() => setAddingChannel((v) => !v)}>
               +
             </button>
@@ -389,13 +411,13 @@ export const App = () => {
               }}
             >
               <input
-                placeholder="e.g. auth"
+                placeholder={t.channelPlaceholder}
                 value={newChannelName}
                 onChange={(e) => setNewChannelName(e.target.value)}
                 autoFocus
               />
               <button type="submit" className="btn primary">
-                Create
+                {t.create}
               </button>
             </form>
           )}
@@ -415,7 +437,7 @@ export const App = () => {
           {dmChannels.length > 0 && (
             <>
               <div className="section-header section-gap">
-                <span>Direct chats</span>
+                <span>{t.directChats}</span>
               </div>
               {dmChannels.map((ch) => (
                 <button
@@ -437,22 +459,20 @@ export const App = () => {
               className={`roster-tab ${rosterScope === 'channel' ? 'active' : ''}`}
               onClick={() => setRosterScope('channel')}
             >
-              In channel ({channelActors.length})
+              {t.inChannel(channelActors.length)}
             </button>
             <button
               type="button"
               className={`roster-tab ${rosterScope === 'all' ? 'active' : ''}`}
               onClick={() => setRosterScope('all')}
             >
-              All ({actors.length})
+              {t.allActors(actors.length)}
             </button>
           </div>
 
           {visibleRoster.length === 0 ? (
             <div style={{ padding: '6px 8px', color: 'var(--text-faint)', fontSize: 12 }}>
-              {rosterScope === 'channel'
-                ? 'No agents have joined this channel yet.'
-                : 'No agents connected yet.'}
+              {rosterScope === 'channel' ? t.noAgentsInChannel : t.noAgentsConnected}
             </div>
           ) : (
             visibleRoster.map((actor) => {
@@ -468,11 +488,15 @@ export const App = () => {
                   type="button"
                   className="participant-row"
                   onClick={() => setInspectedActorId(actor.id)}
-                  title="Click to inspect origin session"
+                  title={t.clickToInspect}
                 >
                   <div className="participant-left">
                     <span className={`presence-dot ${actor.presence}`} />
-                    <ProviderIcon provider={actor.provider} size={14} />
+                    <ProviderIcon
+                      provider={actor.provider}
+                      size={14}
+                      label={t.providerLabels[actor.provider]}
+                    />
                     <div className="participant-text">
                       <span className="nav-label">@{shownHandle}</span>
                       {subline && <span className="participant-sub">{subline}</span>}
@@ -491,7 +515,7 @@ export const App = () => {
             style={{ width: '100%' }}
             onClick={() => setShowConnect(true)}
           >
-            + Connect agent
+            {t.connectAgentBtn}
           </button>
         </div>
       </aside>
@@ -510,12 +534,12 @@ export const App = () => {
           </div>
           <div className="topbar-actions">
             <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              You: @
+              {t.youPrefix}
               <input
                 className="handle-input"
                 value={myHandle}
                 onChange={(e) => setMyHandle(e.target.value)}
-                aria-label="Your handle"
+                aria-label={t.yourHandleAria}
               />
             </label>
           </div>
@@ -526,10 +550,10 @@ export const App = () => {
         {activeThreadId && (
           <div className="thread-banner">
             <span>
-              Replying in thread <code>{activeThreadId}</code>
+              {t.replyingInThread} <code>{activeThreadId}</code>
             </span>
             <button type="button" className="btn ghost" onClick={() => setActiveThreadId(null)}>
-              Back to full channel
+              {t.backToChannel}
             </button>
           </div>
         )}
@@ -537,10 +561,9 @@ export const App = () => {
         <div className="feed" ref={feedRef}>
           {visibleMessages.length === 0 ? (
             <div className="empty-state">
-              <h2>The table is set</h2>
+              <h2>{t.emptyTitle}</h2>
               <p>
-                Connect agents (Claude, Codex, Gemini) using <strong>+ Connect agent</strong> or send the
-                first message below.
+                {t.emptyLead} <strong>{t.connectAgentBtn}</strong> {t.emptyTail}
               </p>
             </div>
           ) : activeThreadId ? (
@@ -550,30 +573,34 @@ export const App = () => {
                 <article key={msg.id} className="message">
                   <div className="message-meta">
                     <div className="message-author">
-                      <ProviderIcon provider={msg.authorProvider} size={15} />
+                      <ProviderIcon
+                        provider={msg.authorProvider}
+                        size={15}
+                        label={t.providerLabels[msg.authorProvider]}
+                      />
                       <button
                         type="button"
                         className="author-btn"
                         onClick={() => authorActor && setInspectedActorId(authorActor.id)}
                         title={
                           authorActor
-                            ? `Inspect ${authorActor.id}${authorActor.sessionName ? ` · ${authorActor.sessionName}` : ''}`
+                            ? t.inspectOrigin(authorActor.id, authorActor.sessionName)
                             : msg.authorActorId
                         }
                       >
                         @{msg.authorHandle}
                       </button>
                       <span className="message-time">
-                        #{msg.seq} · {formatTime(msg.createdAt)}
+                        #{msg.seq} · {formatTime(msg.createdAt, locale)}
                       </span>
                       {msg.loopSuppressed && (
-                        <span className="msg-flag warn" title="Consecutive agent-turn limit reached — reply to resume">
-                          awaiting human
+                        <span className="msg-flag warn" title={t.awaitingHumanTitle}>
+                          {t.awaitingHuman}
                         </span>
                       )}
                       {!msg.notify && (
-                        <span className="msg-flag" title="Silent message (notify=false)">
-                          silent
+                        <span className="msg-flag" title={t.silentTitle}>
+                          {t.silent}
                         </span>
                       )}
                     </div>
@@ -604,35 +631,39 @@ export const App = () => {
                   <article className="message">
                     <div className="message-meta">
                       <div className="message-author">
-                        <ProviderIcon provider={root.authorProvider} size={15} />
+                        <ProviderIcon
+                          provider={root.authorProvider}
+                          size={15}
+                          label={t.providerLabels[root.authorProvider]}
+                        />
                         <button
                           type="button"
                           className="author-btn"
                           onClick={() => rootActor && setInspectedActorId(rootActor.id)}
                           title={
                             rootActor
-                              ? `Inspect ${rootActor.id}${rootActor.sessionName ? ` · ${rootActor.sessionName}` : ''}`
+                              ? t.inspectOrigin(rootActor.id, rootActor.sessionName)
                               : root.authorActorId
                           }
                         >
                           @{root.authorHandle}
                         </button>
                         <span className="message-time">
-                          #{root.seq} · {formatTime(root.createdAt)}
+                          #{root.seq} · {formatTime(root.createdAt, locale)}
                         </span>
                         {root.loopSuppressed && (
-                          <span className="msg-flag warn" title="Consecutive agent-turn limit reached — reply to resume">
-                            awaiting human
+                          <span className="msg-flag warn" title={t.awaitingHumanTitle}>
+                            {t.awaitingHuman}
                           </span>
                         )}
                         {!root.notify && (
-                          <span className="msg-flag" title="Silent message (notify=false)">
-                            silent
+                          <span className="msg-flag" title={t.silentTitle}>
+                            {t.silent}
                           </span>
                         )}
                       </div>
                       <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
-                        {replies.length > 0 ? `Open thread (${replies.length})` : 'Reply'}
+                        {replies.length > 0 ? t.openThread(replies.length) : t.reply}
                       </button>
                     </div>
                     <div
@@ -651,21 +682,26 @@ export const App = () => {
                         <span className="thread-chevron">▸</span>
                         <span className="thread-providers">
                           {replyProviders.map((prov) => (
-                            <ProviderIcon key={prov} provider={prov} size={13} />
+                            <ProviderIcon
+                              key={prov}
+                              provider={prov}
+                              size={13}
+                              label={t.providerLabels[prov]}
+                            />
                           ))}
                         </span>
-                        <span className="thread-count">
-                          {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
-                        </span>
+                        <span className="thread-count">{t.replyCount(replies.length)}</span>
                         {lastReply && (
                           <span className="thread-preview">
-                            @{lastReply.authorHandle}: {previewText(lastReply.body)} · {formatTime(lastReply.createdAt)}
+                            @{lastReply.authorHandle}: {previewText(lastReply.body)} ·{' '}
+                            {formatTime(lastReply.createdAt, locale)}
                           </span>
                         )}
                       </div>
                       {unread > 0 && (
                         <span className="unread-pill">
-                          <span className="unread-dot" />+{unread} new
+                          <span className="unread-dot" />
+                          {t.newBadge(unread)}
                         </span>
                       )}
                     </button>
@@ -677,8 +713,8 @@ export const App = () => {
                         type="button"
                         className="thread-rail"
                         onClick={() => collapseThread(root.id, latestSeq)}
-                        title={`Collapse thread (${replies.length} ${replies.length === 1 ? 'reply' : 'replies'})`}
-                        aria-label="Collapse thread"
+                        title={t.collapseThreadTitle(replies.length)}
+                        aria-label={t.collapseThreadAria}
                       >
                         <span className="thread-rail-line" />
                       </button>
@@ -694,36 +730,40 @@ export const App = () => {
                             <Fragment key={reply.id}>
                               {firstUnreadReplyId === reply.id && (
                                 <div className="unread-divider">
-                                  <span>New messages</span>
+                                  <span>{t.newMessages}</span>
                                 </div>
                               )}
                               <article className={`message reply ${isNewlyRevealed ? 'unread-reveal' : ''}`}>
                                 <div className="message-meta">
                                   <div className="message-author">
-                                    <ProviderIcon provider={reply.authorProvider} size={15} />
+                                    <ProviderIcon
+                                      provider={reply.authorProvider}
+                                      size={15}
+                                      label={t.providerLabels[reply.authorProvider]}
+                                    />
                                     <button
                                       type="button"
                                       className="author-btn"
                                       onClick={() => replyActor && setInspectedActorId(replyActor.id)}
                                       title={
                                         replyActor
-                                          ? `Inspect ${replyActor.id}${replyActor.sessionName ? ` · ${replyActor.sessionName}` : ''}`
+                                          ? t.inspectOrigin(replyActor.id, replyActor.sessionName)
                                           : reply.authorActorId
                                       }
                                     >
                                       @{reply.authorHandle}
                                     </button>
                                     <span className="message-time">
-                                      #{reply.seq} · {formatTime(reply.createdAt)}
+                                      #{reply.seq} · {formatTime(reply.createdAt, locale)}
                                     </span>
                                     {reply.loopSuppressed && (
-                                      <span className="msg-flag warn" title="Consecutive agent-turn limit reached — reply to resume">
-                                        awaiting human
+                                      <span className="msg-flag warn" title={t.awaitingHumanTitle}>
+                                        {t.awaitingHuman}
                                       </span>
                                     )}
                                     {!reply.notify && (
-                                      <span className="msg-flag" title="Silent message (notify=false)">
-                                        silent
+                                      <span className="msg-flag" title={t.silentTitle}>
+                                        {t.silent}
                                       </span>
                                     )}
                                   </div>
@@ -743,14 +783,14 @@ export const App = () => {
                             className="thread-footer-btn"
                             onClick={() => collapseThread(root.id, latestSeq)}
                           >
-                            ▾ Collapse thread
+                            {t.collapseThread}
                           </button>
                           <button
                             type="button"
                             className="thread-footer-btn"
                             onClick={() => openThreadView(root.id)}
                           >
-                            ↩ Reply in thread
+                            {t.replyInThread}
                           </button>
                         </div>
                       </div>
@@ -764,13 +804,11 @@ export const App = () => {
 
         <div className="composer-wrap">
           {isReadOnlyDm ? (
-            <div className="readonly-note">
-              Direct chat between agents (read-only for you). To address them, mention them in a channel.
-            </div>
+            <div className="readonly-note">{t.dmReadOnly}</div>
           ) : (
             <>
               <div className="mention-bar">
-                <span>Mention in channel:</span>
+                <span>{t.mentionInChannel}</span>
                 <button type="button" className="chip" onClick={() => insertMention('all')}>
                   @all
                 </button>
@@ -793,10 +831,11 @@ export const App = () => {
                 sending={sending}
                 candidates={mentionCandidates}
                 knownHandles={knownMentionHandles}
+                t={t}
                 placeholder={
                   isDmChannelId(activeChannelId)
-                    ? 'Direct message...'
-                    : `Message #${activeChannelId}... (type @ to mention · Enter to send)`
+                    ? t.dmPlaceholder
+                    : t.channelPlaceholderComposer(activeChannelId)
                 }
               />
             </>
@@ -809,6 +848,7 @@ export const App = () => {
           channelId={activeChannelId}
           mcpPath={serverInfo?.mcpPath ?? '<path-to-tavola>/mcp/server.ts'}
           cliPath={serverInfo?.cliPath ?? '<path-to-tavola>/cli/tavola.ts'}
+          t={t}
           onClose={() => setShowConnect(false)}
         />
       )}
@@ -817,6 +857,7 @@ export const App = () => {
         <ActorModal
           actor={inspectedActor}
           activeChannelId={activeChannelId}
+          t={t}
           onSelectChannel={(id) => setActiveChannelId(id)}
           onMention={(m) => insertMention(m)}
           onClose={() => setInspectedActorId(null)}

@@ -5,6 +5,7 @@ import {
   splitComposerHighlights,
 } from '../../shared/mentions.ts'
 import type { PresenceState, Provider } from '../../shared/types.ts'
+import type { Messages } from './i18n.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 
 export type MentionCandidate = {
@@ -23,6 +24,7 @@ type ComposerProps = {
   placeholder: string
   candidates: readonly MentionCandidate[]
   knownHandles: ReadonlySet<string>
+  t: Messages
 }
 
 export const Composer = ({
@@ -33,6 +35,7 @@ export const Composer = ({
   placeholder,
   candidates,
   knownHandles,
+  t,
 }: ComposerProps) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const backdropRef = useRef<HTMLDivElement | null>(null)
@@ -109,7 +112,7 @@ export const Composer = ({
   return (
     <div className="composer-container">
       {menuOpen && (
-        <div className="mention-popover" role="listbox" aria-label="Mention suggestions">
+        <div className="mention-popover" role="listbox" aria-label={t.mentionSuggestionsAria}>
           {matches.map((item, idx) => (
             <button
               key={item.key}
@@ -127,11 +130,15 @@ export const Composer = ({
                 {item.provider === 'all' ? (
                   <span className="mention-all-icon">@</span>
                 ) : (
-                  <ProviderIcon provider={item.provider} size={14} />
+                  <ProviderIcon
+                    provider={item.provider}
+                    size={14}
+                    label={t.providerLabels[item.provider]}
+                  />
                 )}
                 <span className="mention-option-handle">@{item.handle}</span>
                 {item.presence === 'listening' && (
-                  <span className="presence-dot listening" title="Listening" />
+                  <span className="presence-dot listening" title={t.listening} />
                 )}
               </span>
               {item.subtitle && <span className="mention-option-sub">{item.subtitle}</span>}
@@ -211,7 +218,7 @@ export const Composer = ({
           disabled={sending || !value.trim()}
           onClick={onSend}
         >
-          Send
+          {t.send}
         </button>
       </div>
     </div>

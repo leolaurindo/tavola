@@ -21,10 +21,11 @@ const LABELS: Record<Provider, string> = {
 type ProviderIconProps = {
   provider: Provider
   size?: number
+  label?: string
 }
 
-export const ProviderIcon = ({ provider, size = 15 }: ProviderIconProps) => {
-  const label = LABELS[provider]
+export const ProviderIcon = ({ provider, size = 15, label: labelOverride }: ProviderIconProps) => {
+  const label = labelOverride ?? LABELS[provider]
 
   if (provider === 'claude' || provider === 'codex' || provider === 'gemini') {
     const d = provider === 'claude' ? CLAUDE_PATH : provider === 'codex' ? OPENAI_PATH : GEMINI_PATH

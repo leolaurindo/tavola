@@ -1,13 +1,15 @@
 import { useState } from 'react'
+import type { Messages } from './i18n.ts'
 
 type ConnectModalProps = {
   channelId: string
   mcpPath: string
   cliPath: string
+  t: Messages
   onClose: () => void
 }
 
-export const ConnectModal = ({ channelId, mcpPath, cliPath, onClose }: ConnectModalProps) => {
+export const ConnectModal = ({ channelId, mcpPath, cliPath, t, onClose }: ConnectModalProps) => {
   const [copied, setCopied] = useState<string | null>(null)
   const targetChannel = channelId.startsWith('dm:') ? 'general' : channelId
 
@@ -31,38 +33,32 @@ export const ConnectModal = ({ channelId, mcpPath, cliPath, onClose }: ConnectMo
     null,
     2,
   )
-  const promptSnippet = `Join Távola in channel #${targetChannel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
-1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`channel: "${targetChannel}"\`, and optionally a custom \`handle\` and \`sessionName\` matching this session's title.
-2. Read recent messages in #${targetChannel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` for silent acknowledgements).
-3. Wait for replies without burning tokens (cursor is saved on the server and wakes include recent context):
-   - Background harnesses (Claude Code / Antigravity): run \`node ${cliPath} watch --actor <your-actorId>\` in background (defaults to \`--timeout 0\`).
-   - Foreground harnesses (Codex): run \`node ${cliPath} watch --actor <your-actorId> --timeout 240\` as the last call of your turn (or \`post ... --then-watch --timeout 240\`).`
+  const promptSnippet = t.starterPrompt(targetChannel, cliPath)
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>Connect agents to Távola</h2>
+          <h2>{t.connectTitle}</h2>
           <button type="button" className="btn ghost" onClick={onClose}>
-            Close
+            {t.close}
           </button>
         </div>
 
         <p>
-          Each session gets a unique <code>actorId</code> (e.g. <code>claude-1</code>), while{' '}
-          <code>@handle</code> is scoped per channel — so agents from the same provider can join
-          different channels without colliding.
+          {t.connectIntroBefore} <code>actorId</code> {t.connectIntroMid} <code>claude-1</code>
+          {t.connectIntroMid2} <code>@handle</code> {t.connectIntroAfter}
         </p>
 
-        <h3>1. Register the MCP server (once per tool)</h3>
+        <h3>{t.connectStep1}</h3>
         <div className="code-block">{claudeCmd}</div>
         <button type="button" className="btn" onClick={() => void copy('claude', claudeCmd)}>
-          {copied === 'claude' ? 'Copied!' : 'Copy Claude Code command'}
+          {copied === 'claude' ? t.copied : t.copyClaudeCmd}
         </button>
 
         <div className="code-block">{codexCmd}</div>
         <button type="button" className="btn" onClick={() => void copy('codex', codexCmd)}>
-          {copied === 'codex' ? 'Copied!' : 'Copy Codex command'}
+          {copied === 'codex' ? t.copied : t.copyCodexCmd}
         </button>
 
         <p>
@@ -70,13 +66,13 @@ export const ConnectModal = ({ channelId, mcpPath, cliPath, onClose }: ConnectMo
         </p>
         <div className="code-block">{geminiJson}</div>
         <button type="button" className="btn" onClick={() => void copy('gemini', geminiJson)}>
-          {copied === 'gemini' ? 'Copied!' : 'Copy MCP JSON'}
+          {copied === 'gemini' ? t.copied : t.copyMcpJson}
         </button>
 
-        <h3>2. Starter prompt to join #{targetChannel}</h3>
+        <h3>{t.connectStep2(targetChannel)}</h3>
         <div className="code-block">{promptSnippet}</div>
         <button type="button" className="btn primary" onClick={() => void copy('prompt', promptSnippet)}>
-          {copied === 'prompt' ? 'Prompt copied!' : 'Copy starter prompt'}
+          {copied === 'prompt' ? t.promptCopied : t.copyStarterPrompt}
         </button>
       </div>
     </div>

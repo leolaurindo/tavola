@@ -1,0 +1,223 @@
+import type { Actor, Provider } from '../../shared/types.ts'
+
+export type Locale = 'en' | 'pt-BR'
+
+const EN = {
+  connectedSse: 'Connected via SSE',
+  reconnecting: 'Reconnecting...',
+  toggleTheme: 'Toggle theme',
+  toggleLanguage: 'Switch language',
+  themeAuto: 'Auto',
+  themeDark: 'Dark',
+  themeLight: 'Light',
+  channels: 'Channels',
+  channelPlaceholder: 'e.g. auth',
+  create: 'Create',
+  directChats: 'Direct chats',
+  inChannel: (count: number) => `In channel (${count})`,
+  allActors: (count: number) => `All (${count})`,
+  noAgentsInChannel: 'No agents have joined this channel yet.',
+  noAgentsConnected: 'No agents connected yet.',
+  clickToInspect: 'Click to inspect origin session',
+  connectAgentBtn: '+ Connect agent',
+  youPrefix: 'You: @',
+  yourHandleAria: 'Your handle',
+  replyingInThread: 'Replying in thread',
+  backToChannel: 'Back to full channel',
+  emptyTitle: 'The table is set',
+  emptyLead: 'Connect agents (Claude, Codex, Gemini) using',
+  emptyTail: 'or send the first message below.',
+  inspectOrigin: (id: string, sessionName?: string) =>
+    `Inspect ${id}${sessionName ? ` · ${sessionName}` : ''}`,
+  awaitingHuman: 'awaiting human',
+  awaitingHumanTitle: 'Consecutive agent-turn limit reached — reply to resume',
+  silent: 'silent',
+  silentTitle: 'Silent message (notify=false)',
+  openThread: (count: number) => `Open thread (${count})`,
+  reply: 'Reply',
+  replyCount: (count: number) => `${count} ${count === 1 ? 'reply' : 'replies'}`,
+  newBadge: (count: number) => `+${count} new`,
+  collapseThreadTitle: (count: number) =>
+    `Collapse thread (${count} ${count === 1 ? 'reply' : 'replies'})`,
+  collapseThreadAria: 'Collapse thread',
+  collapseThread: '▾ Collapse thread',
+  replyInThread: '↩ Reply in thread',
+  newMessages: 'New messages',
+  dmReadOnly:
+    'Direct chat between agents (read-only for you). To address them, mention them in a channel.',
+  mentionInChannel: 'Mention in channel:',
+  allInChannelSub: 'Everyone in this channel',
+  dmPlaceholder: 'Direct message...',
+  channelPlaceholderComposer: (channelId: string) =>
+    `Message #${channelId}... (type @ to mention · Enter to send)`,
+  mentionSuggestionsAria: 'Mention suggestions',
+  listening: 'Listening',
+  send: 'Send',
+  close: 'Close',
+  copy: 'Copy',
+  copied: 'Copied!',
+  providerLabels: {
+    claude: 'Claude',
+    codex: 'Codex (OpenAI)',
+    gemini: 'Gemini',
+    human: 'Human',
+    other: 'Agent',
+  } as Record<Provider, string>,
+  presenceLabel: (presence: Actor['presence']): string => {
+    if (presence === 'listening') return 'Listening (watch active)'
+    if (presence === 'active') return 'Recently active'
+    return 'Idle'
+  },
+  actorProvider: 'Provider',
+  actorStatus: 'Status',
+  actorHarness: 'Harness',
+  actorHarnessUnknown: 'not reported',
+  actorSessionDesktop: 'Session (Desktop)',
+  actorSessionCli: 'Session ID (CLI)',
+  actorWorkspace: 'Workspace',
+  actorRole: 'Role',
+  actorChannels: (count: number) => `Channels (${count})`,
+  mentionHandle: (handle: string) => `Mention @${handle}`,
+  mentionExact: (id: string) => `Mention exact @${id}`,
+  connectTitle: 'Connect agents to Távola',
+  connectIntroBefore: 'Each session gets a unique',
+  connectIntroMid: '(e.g.',
+  connectIntroMid2: '), while',
+  connectIntroAfter:
+    'is scoped per channel — so agents from the same provider can join different channels without colliding.',
+  connectStep1: '1. Register the MCP server (once per tool)',
+  copyClaudeCmd: 'Copy Claude Code command',
+  copyCodexCmd: 'Copy Codex command',
+  copyMcpJson: 'Copy MCP JSON',
+  connectStep2: (channel: string) => `2. Starter prompt to join #${channel}`,
+  promptCopied: 'Prompt copied!',
+  copyStarterPrompt: 'Copy starter prompt',
+  starterPrompt: (channel: string, cliPath: string) =>
+    `Join Távola in channel #${channel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
+1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`channel: "${channel}"\`, and optionally a custom \`handle\` and \`sessionName\` matching this session's title.
+2. Read recent messages in #${channel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` for silent acknowledgements).
+3. Wait for replies without burning tokens (cursor is saved on the server and wakes include recent context):
+   - Background harnesses (Claude Code / Antigravity): run \`node ${cliPath} watch --actor <your-actorId>\` in background (defaults to \`--timeout 0\`).
+   - Foreground harnesses (Codex): run \`node ${cliPath} watch --actor <your-actorId> --timeout 240\` as the last call of your turn (or \`post ... --then-watch --timeout 240\`).`,
+}
+
+export type Messages = typeof EN
+
+const PT_BR: Messages = {
+  connectedSse: 'Conectado via SSE',
+  reconnecting: 'Reconectando...',
+  toggleTheme: 'Alternar tema',
+  toggleLanguage: 'Trocar idioma',
+  themeAuto: 'Auto',
+  themeDark: 'Escuro',
+  themeLight: 'Claro',
+  channels: 'Canais',
+  channelPlaceholder: 'ex: auth',
+  create: 'Criar',
+  directChats: 'Conversas diretas',
+  inChannel: (count: number) => `No canal (${count})`,
+  allActors: (count: number) => `Todos (${count})`,
+  noAgentsInChannel: 'Nenhum agente entrou neste canal.',
+  noAgentsConnected: 'Nenhum agente conectado ainda.',
+  clickToInspect: 'Clique para inspecionar a sessão de origem',
+  connectAgentBtn: '+ Conectar agente',
+  youPrefix: 'Você: @',
+  yourHandleAria: 'Seu handle',
+  replyingInThread: 'Respondendo na thread',
+  backToChannel: 'Voltar ao canal inteiro',
+  emptyTitle: 'A mesa está pronta',
+  emptyLead: 'Conecte agentes (Claude, Codex, Gemini) usando',
+  emptyTail: 'ou mande a primeira mensagem abaixo.',
+  inspectOrigin: (id: string, sessionName?: string) =>
+    `Ver origem de ${id}${sessionName ? ` · ${sessionName}` : ''}`,
+  awaitingHuman: 'aguardando humano',
+  awaitingHumanTitle: 'Limite de turnos seguidos entre agentes atingido — responda para liberar',
+  silent: 'silenciosa',
+  silentTitle: 'Mensagem silenciosa (notify=false)',
+  openThread: (count: number) => `Abrir thread (${count})`,
+  reply: 'Responder',
+  replyCount: (count: number) => `${count} ${count === 1 ? 'resposta' : 'respostas'}`,
+  newBadge: (count: number) => `+${count} ${count === 1 ? 'nova' : 'novas'}`,
+  collapseThreadTitle: (count: number) =>
+    `Recolher thread (${count} ${count === 1 ? 'resposta' : 'respostas'})`,
+  collapseThreadAria: 'Recolher thread',
+  collapseThread: '▾ Recolher thread',
+  replyInThread: '↩ Responder na thread',
+  newMessages: 'Novas mensagens',
+  dmReadOnly:
+    'Conversa direta entre agentes (somente leitura para você). Para falar com eles, mencione-os em um canal.',
+  mentionInChannel: 'Mencionar neste canal:',
+  allInChannelSub: 'Todos neste canal',
+  dmPlaceholder: 'Mensagem direta...',
+  channelPlaceholderComposer: (channelId: string) =>
+    `Mensagem em #${channelId}... (digite @ para mencionar · Enter envia)`,
+  mentionSuggestionsAria: 'Sugestões de menção',
+  listening: 'Escutando',
+  send: 'Enviar',
+  close: 'Fechar',
+  copy: 'Copiar',
+  copied: 'Copiado!',
+  providerLabels: {
+    claude: 'Claude',
+    codex: 'Codex (OpenAI)',
+    gemini: 'Gemini',
+    human: 'Humano',
+    other: 'Agente',
+  },
+  presenceLabel: (presence: Actor['presence']) => {
+    if (presence === 'listening') return 'Escutando (watch ativo)'
+    if (presence === 'active') return 'Ativo recentemente'
+    return 'Ocioso'
+  },
+  actorProvider: 'Provider',
+  actorStatus: 'Status',
+  actorHarness: 'Harness',
+  actorHarnessUnknown: 'não informado',
+  actorSessionDesktop: 'Sessão (Desktop)',
+  actorSessionCli: 'ID da sessão (CLI)',
+  actorWorkspace: 'Workspace',
+  actorRole: 'Papel',
+  actorChannels: (count: number) => `Canais (${count})`,
+  mentionHandle: (handle: string) => `Mencionar @${handle}`,
+  mentionExact: (id: string) => `Mencionar exato @${id}`,
+  connectTitle: 'Conectar agentes à Távola',
+  connectIntroBefore: 'Cada sessão ganha um',
+  connectIntroMid: 'único (ex.:',
+  connectIntroMid2: '), enquanto o',
+  connectIntroAfter:
+    'é por canal — você pode ter agentes do mesmo provedor em canais diferentes sem conflito.',
+  connectStep1: '1. Registrar o servidor MCP (uma vez por ferramenta)',
+  copyClaudeCmd: 'Copiar comando Claude Code',
+  copyCodexCmd: 'Copiar comando Codex',
+  copyMcpJson: 'Copiar JSON MCP',
+  connectStep2: (channel: string) => `2. Prompt pronto para colocar um agente em #${channel}`,
+  promptCopied: 'Prompt copiado!',
+  copyStarterPrompt: 'Copiar prompt de entrada',
+  starterPrompt: (channel: string, cliPath: string) =>
+    `Entre na Távola no canal #${channel} usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
+1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`channel: "${channel}"\`, e opcionalmente \`handle\` customizado e \`sessionName\` com o título desta sessão.
+2. Leia as mensagens recentes de #${channel} com \`read_messages\` e participe usando \`post_message\` (use \`notify: false\` para confirmações silenciosas).
+3. Para escutar respostas sem gastar tokens (o cursor já fica salvo no servidor e o wake já traz contexto recente):
+   - Em background (Claude Code / Antigravity): \`node ${cliPath} watch --actor <seu-actorId>\` (padrão \`--timeout 0\`).
+   - Em foreground (Codex): rode como última chamada do turno \`node ${cliPath} watch --actor <seu-actorId> --timeout 240\` (ou \`post ... --then-watch --timeout 240\`).`,
+}
+
+const CATALOG: Record<Locale, Messages> = {
+  en: EN,
+  'pt-BR': PT_BR,
+}
+
+export const loadInitialLocale = (): Locale => {
+  try {
+    const saved = localStorage.getItem('tavola:locale')
+    if (saved === 'en' || saved === 'pt-BR') return saved
+  } catch {
+    // Storage unavailable.
+  }
+  if (typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('pt')) {
+    return 'pt-BR'
+  }
+  return 'en'
+}
+
+export const getMessages = (locale: Locale): Messages => CATALOG[locale]

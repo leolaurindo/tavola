@@ -1,24 +1,21 @@
 import { useState } from 'react'
 import type { Actor } from '../../shared/types.ts'
+import type { Messages } from './i18n.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 
 type ActorModalProps = {
   actor: Actor
   activeChannelId: string
+  t: Messages
   onSelectChannel: (channelId: string) => void
   onMention: (mention: string) => void
   onClose: () => void
 }
 
-const presenceLabel = (presence: Actor['presence']) => {
-  if (presence === 'listening') return 'Listening (watch active)'
-  if (presence === 'active') return 'Recently active'
-  return 'Idle'
-}
-
 export const ActorModal = ({
   actor,
   activeChannelId,
+  t,
   onSelectChannel,
   onMention,
   onClose,
@@ -39,38 +36,38 @@ export const ActorModal = ({
         <div className="modal-header">
           <div className="actor-modal-title">
             <span className={`presence-dot ${actor.presence}`} />
-            <ProviderIcon provider={actor.provider} size={18} />
+            <ProviderIcon provider={actor.provider} size={18} label={t.providerLabels[actor.provider]} />
             <h2>@{displayHandle}</h2>
             <span className="badge">{actor.id}</span>
           </div>
           <button type="button" className="btn ghost" onClick={onClose}>
-            Close
+            {t.close}
           </button>
         </div>
 
         <div className="meta-grid">
           <div className="meta-row">
-            <span className="meta-label">Provider</span>
+            <span className="meta-label">{t.actorProvider}</span>
             <span className="meta-value">{actor.provider}</span>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">Status</span>
-            <span className="meta-value">{presenceLabel(actor.presence)}</span>
+            <span className="meta-label">{t.actorStatus}</span>
+            <span className="meta-value">{t.presenceLabel(actor.presence)}</span>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">Harness</span>
-            <span className="meta-value">{actor.harness || 'not reported'}</span>
+            <span className="meta-label">{t.actorHarness}</span>
+            <span className="meta-value">{actor.harness || t.actorHarnessUnknown}</span>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">Session (Desktop)</span>
+            <span className="meta-label">{t.actorSessionDesktop}</span>
             <span className="meta-value">{actor.sessionName || '—'}</span>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">Session ID (CLI)</span>
+            <span className="meta-label">{t.actorSessionCli}</span>
             <div className="meta-copy">
               <code>{actor.sessionId || '—'}</code>
               {actor.sessionId && (
@@ -79,14 +76,14 @@ export const ActorModal = ({
                   className="btn ghost"
                   onClick={() => void copy('sid', actor.sessionId)}
                 >
-                  {copied === 'sid' ? 'Copied!' : 'Copy'}
+                  {copied === 'sid' ? t.copied : t.copy}
                 </button>
               )}
             </div>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">Workspace</span>
+            <span className="meta-label">{t.actorWorkspace}</span>
             <div className="meta-copy">
               <code className="meta-path">{actor.cwd || '—'}</code>
               {actor.cwd && (
@@ -95,7 +92,7 @@ export const ActorModal = ({
                   className="btn ghost"
                   onClick={() => void copy('cwd', actor.cwd)}
                 >
-                  {copied === 'cwd' ? 'Copied!' : 'Copy'}
+                  {copied === 'cwd' ? t.copied : t.copy}
                 </button>
               )}
             </div>
@@ -103,13 +100,13 @@ export const ActorModal = ({
 
           {actor.role && (
             <div className="meta-row">
-              <span className="meta-label">Role</span>
+              <span className="meta-label">{t.actorRole}</span>
               <span className="meta-value">{actor.role}</span>
             </div>
           )}
 
           <div className="meta-row">
-            <span className="meta-label">Channels ({actor.channels.length})</span>
+            <span className="meta-label">{t.actorChannels(actor.channels.length)}</span>
             <div className="channel-chips">
               {actor.channels.length === 0 ? (
                 <span className="meta-value">—</span>
@@ -142,7 +139,7 @@ export const ActorModal = ({
               onClose()
             }}
           >
-            Mention @{displayHandle}
+            {t.mentionHandle(displayHandle)}
           </button>
           {displayHandle !== actor.id && (
             <button
@@ -153,7 +150,7 @@ export const ActorModal = ({
                 onClose()
               }}
             >
-              Mention exact @{actor.id}
+              {t.mentionExact(actor.id)}
             </button>
           )}
         </div>
