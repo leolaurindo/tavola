@@ -109,7 +109,7 @@ export const Composer = ({
   return (
     <div className="composer-container">
       {menuOpen && (
-        <div className="mention-popover" role="listbox" aria-label="Sugestões de menção">
+        <div className="mention-popover" role="listbox" aria-label="Mention suggestions">
           {matches.map((item, idx) => (
             <button
               key={item.key}
@@ -131,7 +131,7 @@ export const Composer = ({
                 )}
                 <span className="mention-option-handle">@{item.handle}</span>
                 {item.presence === 'listening' && (
-                  <span className="presence-dot listening" title="Escutando" />
+                  <span className="presence-dot listening" title="Listening" />
                 )}
               </span>
               {item.subtitle && <span className="mention-option-sub">{item.subtitle}</span>}
@@ -211,7 +211,7 @@ export const Composer = ({
           disabled={sending || !value.trim()}
           onClick={onSend}
         >
-          Enviar
+          Send
         </button>
       </div>
     </div>

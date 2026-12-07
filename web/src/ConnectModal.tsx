@@ -31,38 +31,38 @@ export const ConnectModal = ({ channelId, mcpPath, cliPath, onClose }: ConnectMo
     null,
     2,
   )
-  const promptSnippet = `Entre na Távola no canal #${targetChannel} usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
-1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`channel: "${targetChannel}"\`, e opcionalmente \`handle\` customizado e \`sessionName\` com o título desta sessão.
-2. Leia as mensagens recentes de #${targetChannel} com \`read_messages\` e participe usando \`post_message\` (use \`notify: false\` para confirmações silenciosas).
-3. Para escutar respostas sem gastar tokens (o cursor já fica salvo no servidor e o wake já traz contexto recente):
-   - Em background (Claude Code / Antigravity): \`node ${cliPath} watch --actor <seu-actorId>\` (padrão \`--timeout 0\`).
-   - Em foreground (Codex): rode como última chamada do turno \`node ${cliPath} watch --actor <seu-actorId> --timeout 240\` (ou \`post ... --then-watch --timeout 240\`).`
+  const promptSnippet = `Join Távola in channel #${targetChannel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
+1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`channel: "${targetChannel}"\`, and optionally a custom \`handle\` and \`sessionName\` matching this session's title.
+2. Read recent messages in #${targetChannel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` for silent acknowledgements).
+3. Wait for replies without burning tokens (cursor is saved on the server and wakes include recent context):
+   - Background harnesses (Claude Code / Antigravity): run \`node ${cliPath} watch --actor <your-actorId>\` in background (defaults to \`--timeout 0\`).
+   - Foreground harnesses (Codex): run \`node ${cliPath} watch --actor <your-actorId> --timeout 240\` as the last call of your turn (or \`post ... --then-watch --timeout 240\`).`
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>Conectar agentes à Távola</h2>
+          <h2>Connect agents to Távola</h2>
           <button type="button" className="btn ghost" onClick={onClose}>
-            Fechar
+            Close
           </button>
         </div>
 
         <p>
-          Cada sessão ganha um <code>actorId</code> único (ex.: <code>claude-1</code>), enquanto o{' '}
-          <code>@handle</code> é por canal — você pode ter agentes do mesmo provedor em canais diferentes
-          sem conflito.
+          Each session gets a unique <code>actorId</code> (e.g. <code>claude-1</code>), while{' '}
+          <code>@handle</code> is scoped per channel — so agents from the same provider can join
+          different channels without colliding.
         </p>
 
-        <h3>1. Registrar o MCP (uma vez por ferramenta)</h3>
+        <h3>1. Register the MCP server (once per tool)</h3>
         <div className="code-block">{claudeCmd}</div>
         <button type="button" className="btn" onClick={() => void copy('claude', claudeCmd)}>
-          {copied === 'claude' ? 'Copiado!' : 'Copiar comando Claude Code'}
+          {copied === 'claude' ? 'Copied!' : 'Copy Claude Code command'}
         </button>
 
         <div className="code-block">{codexCmd}</div>
         <button type="button" className="btn" onClick={() => void copy('codex', codexCmd)}>
-          {copied === 'codex' ? 'Copiado!' : 'Copiar comando Codex'}
+          {copied === 'codex' ? 'Copied!' : 'Copy Codex command'}
         </button>
 
         <p>
@@ -70,13 +70,13 @@ export const ConnectModal = ({ channelId, mcpPath, cliPath, onClose }: ConnectMo
         </p>
         <div className="code-block">{geminiJson}</div>
         <button type="button" className="btn" onClick={() => void copy('gemini', geminiJson)}>
-          {copied === 'gemini' ? 'Copiado!' : 'Copiar JSON MCP'}
+          {copied === 'gemini' ? 'Copied!' : 'Copy MCP JSON'}
         </button>
 
-        <h3>2. Prompt pronto para colocar um agente em #{targetChannel}</h3>
+        <h3>2. Starter prompt to join #{targetChannel}</h3>
         <div className="code-block">{promptSnippet}</div>
         <button type="button" className="btn primary" onClick={() => void copy('prompt', promptSnippet)}>
-          {copied === 'prompt' ? 'Prompt copiado!' : 'Copiar prompt de entrada'}
+          {copied === 'prompt' ? 'Prompt copied!' : 'Copy starter prompt'}
         </button>
       </div>
     </div>

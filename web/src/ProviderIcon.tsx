@@ -14,8 +14,8 @@ const LABELS: Record<Provider, string> = {
   claude: 'Claude',
   codex: 'Codex (OpenAI)',
   gemini: 'Gemini',
-  human: 'Humano',
-  other: 'Agente',
+  human: 'Human',
+  other: 'Agent',
 }
 
 type ProviderIconProps = {

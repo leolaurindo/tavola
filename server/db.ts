@@ -284,7 +284,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
 
   stmt(
     `INSERT OR IGNORE INTO channels (id, name, kind, description, dm_actor_ids, created_at)
-     VALUES ('general', 'general', 'channel', 'Sala principal da Távola', '[]', ?)`,
+     VALUES ('general', 'general', 'channel', 'Main Távola channel', '[]', ?)`,
   ).run(now())
 
   const latestSeq = (): number => {

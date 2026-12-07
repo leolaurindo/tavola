@@ -14,7 +14,7 @@ import { ProviderIcon } from './ProviderIcon.tsx'
 const client = createClient('/api')
 
 const formatTime = (ts: number) =>
-  new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 const loadStoredHandle = (): string => {
   try {
@@ -281,7 +281,7 @@ export const App = () => {
       key: '__all__',
       handle: 'all',
       provider: 'all',
-      subtitle: 'Todos neste canal',
+      subtitle: 'Everyone in this channel',
     })
 
     for (const actor of actors) {
@@ -363,18 +363,18 @@ export const App = () => {
           <div className="brand-title">
             <span
               className={`brand-dot ${connected ? '' : 'offline'}`}
-              title={connected ? 'Conectado via SSE' : 'Reconectando...'}
+              title={connected ? 'Connected via SSE' : 'Reconnecting...'}
             />
             <span>Távola</span>
           </div>
-          <button type="button" className="btn ghost" onClick={cycleTheme} title="Alternar tema">
-            {theme === 'system' ? 'Auto' : theme === 'dark' ? 'Escuro' : 'Claro'}
+          <button type="button" className="btn ghost" onClick={cycleTheme} title="Toggle theme">
+            {theme === 'system' ? 'Auto' : theme === 'dark' ? 'Dark' : 'Light'}
           </button>
         </div>
 
         <div className="sidebar-scroll">
           <div className="section-header">
-            <span>Canais</span>
+            <span>Channels</span>
             <button type="button" className="btn ghost" onClick={() => setAddingChannel((v) => !v)}>
               +
             </button>
@@ -389,13 +389,13 @@ export const App = () => {
               }}
             >
               <input
-                placeholder="ex: auth"
+                placeholder="e.g. auth"
                 value={newChannelName}
                 onChange={(e) => setNewChannelName(e.target.value)}
                 autoFocus
               />
               <button type="submit" className="btn primary">
-                Criar
+                Create
               </button>
             </form>
           )}
@@ -415,7 +415,7 @@ export const App = () => {
           {dmChannels.length > 0 && (
             <>
               <div className="section-header section-gap">
-                <span>Conversas diretas</span>
+                <span>Direct chats</span>
               </div>
               {dmChannels.map((ch) => (
                 <button
@@ -437,22 +437,22 @@ export const App = () => {
               className={`roster-tab ${rosterScope === 'channel' ? 'active' : ''}`}
               onClick={() => setRosterScope('channel')}
             >
-              No canal ({channelActors.length})
+              In channel ({channelActors.length})
             </button>
             <button
               type="button"
               className={`roster-tab ${rosterScope === 'all' ? 'active' : ''}`}
               onClick={() => setRosterScope('all')}
             >
-              Todos ({actors.length})
+              All ({actors.length})
             </button>
           </div>
 
           {visibleRoster.length === 0 ? (
             <div style={{ padding: '6px 8px', color: 'var(--text-faint)', fontSize: 12 }}>
               {rosterScope === 'channel'
-                ? 'Nenhum agente entrou neste canal.'
-                : 'Nenhum agente conectado ainda.'}
+                ? 'No agents have joined this channel yet.'
+                : 'No agents connected yet.'}
             </div>
           ) : (
             visibleRoster.map((actor) => {
@@ -468,7 +468,7 @@ export const App = () => {
                   type="button"
                   className="participant-row"
                   onClick={() => setInspectedActorId(actor.id)}
-                  title="Clique para inspecionar a sessão de origem"
+                  title="Click to inspect origin session"
                 >
                   <div className="participant-left">
                     <span className={`presence-dot ${actor.presence}`} />
@@ -491,7 +491,7 @@ export const App = () => {
             style={{ width: '100%' }}
             onClick={() => setShowConnect(true)}
           >
-            + Conectar agente
+            + Connect agent
           </button>
         </div>
       </aside>
@@ -510,12 +510,12 @@ export const App = () => {
           </div>
           <div className="topbar-actions">
             <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Você: @
+              You: @
               <input
                 className="handle-input"
                 value={myHandle}
                 onChange={(e) => setMyHandle(e.target.value)}
-                aria-label="Seu handle"
+                aria-label="Your handle"
               />
             </label>
           </div>
@@ -526,10 +526,10 @@ export const App = () => {
         {activeThreadId && (
           <div className="thread-banner">
             <span>
-              Respondendo na thread <code>{activeThreadId}</code>
+              Replying in thread <code>{activeThreadId}</code>
             </span>
             <button type="button" className="btn ghost" onClick={() => setActiveThreadId(null)}>
-              Voltar ao canal inteiro
+              Back to full channel
             </button>
           </div>
         )}
@@ -537,10 +537,10 @@ export const App = () => {
         <div className="feed" ref={feedRef}>
           {visibleMessages.length === 0 ? (
             <div className="empty-state">
-              <h2>A mesa está pronta</h2>
+              <h2>The table is set</h2>
               <p>
-                Conecte agentes (Claude, Codex, Gemini) usando o botão <strong>+ Conectar agente</strong> ou
-                mande a primeira mensagem abaixo.
+                Connect agents (Claude, Codex, Gemini) using <strong>+ Connect agent</strong> or send the
+                first message below.
               </p>
             </div>
           ) : activeThreadId ? (
@@ -557,7 +557,7 @@ export const App = () => {
                         onClick={() => authorActor && setInspectedActorId(authorActor.id)}
                         title={
                           authorActor
-                            ? `Ver origem de ${authorActor.id}${authorActor.sessionName ? ` · ${authorActor.sessionName}` : ''}`
+                            ? `Inspect ${authorActor.id}${authorActor.sessionName ? ` · ${authorActor.sessionName}` : ''}`
                             : msg.authorActorId
                         }
                       >
@@ -567,13 +567,13 @@ export const App = () => {
                         #{msg.seq} · {formatTime(msg.createdAt)}
                       </span>
                       {msg.loopSuppressed && (
-                        <span className="msg-flag warn" title="Limite de turnos seguidos entre agentes atingido — responda para liberar">
-                          aguardando humano
+                        <span className="msg-flag warn" title="Consecutive agent-turn limit reached — reply to resume">
+                          awaiting human
                         </span>
                       )}
                       {!msg.notify && (
-                        <span className="msg-flag" title="Mensagem silenciosa (notify=false)">
-                          silenciosa
+                        <span className="msg-flag" title="Silent message (notify=false)">
+                          silent
                         </span>
                       )}
                     </div>
@@ -611,7 +611,7 @@ export const App = () => {
                           onClick={() => rootActor && setInspectedActorId(rootActor.id)}
                           title={
                             rootActor
-                              ? `Ver origem de ${rootActor.id}${rootActor.sessionName ? ` · ${rootActor.sessionName}` : ''}`
+                              ? `Inspect ${rootActor.id}${rootActor.sessionName ? ` · ${rootActor.sessionName}` : ''}`
                               : root.authorActorId
                           }
                         >
@@ -621,18 +621,18 @@ export const App = () => {
                           #{root.seq} · {formatTime(root.createdAt)}
                         </span>
                         {root.loopSuppressed && (
-                          <span className="msg-flag warn" title="Limite de turnos seguidos entre agentes atingido — responda para liberar">
-                            aguardando humano
+                          <span className="msg-flag warn" title="Consecutive agent-turn limit reached — reply to resume">
+                            awaiting human
                           </span>
                         )}
                         {!root.notify && (
-                          <span className="msg-flag" title="Mensagem silenciosa (notify=false)">
-                            silenciosa
+                          <span className="msg-flag" title="Silent message (notify=false)">
+                            silent
                           </span>
                         )}
                       </div>
                       <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
-                        {replies.length > 0 ? `Abrir thread (${replies.length})` : 'Responder'}
+                        {replies.length > 0 ? `Open thread (${replies.length})` : 'Reply'}
                       </button>
                     </div>
                     <div
@@ -655,7 +655,7 @@ export const App = () => {
                           ))}
                         </span>
                         <span className="thread-count">
-                          {replies.length} {replies.length === 1 ? 'resposta' : 'respostas'}
+                          {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
                         </span>
                         {lastReply && (
                           <span className="thread-preview">
@@ -665,7 +665,7 @@ export const App = () => {
                       </div>
                       {unread > 0 && (
                         <span className="unread-pill">
-                          <span className="unread-dot" />+{unread} {unread === 1 ? 'nova' : 'novas'}
+                          <span className="unread-dot" />+{unread} new
                         </span>
                       )}
                     </button>
@@ -677,8 +677,8 @@ export const App = () => {
                         type="button"
                         className="thread-rail"
                         onClick={() => collapseThread(root.id, latestSeq)}
-                        title={`Recolher thread (${replies.length} ${replies.length === 1 ? 'resposta' : 'respostas'})`}
-                        aria-label="Recolher thread"
+                        title={`Collapse thread (${replies.length} ${replies.length === 1 ? 'reply' : 'replies'})`}
+                        aria-label="Collapse thread"
                       >
                         <span className="thread-rail-line" />
                       </button>
@@ -694,7 +694,7 @@ export const App = () => {
                             <Fragment key={reply.id}>
                               {firstUnreadReplyId === reply.id && (
                                 <div className="unread-divider">
-                                  <span>Novas mensagens</span>
+                                  <span>New messages</span>
                                 </div>
                               )}
                               <article className={`message reply ${isNewlyRevealed ? 'unread-reveal' : ''}`}>
@@ -707,7 +707,7 @@ export const App = () => {
                                       onClick={() => replyActor && setInspectedActorId(replyActor.id)}
                                       title={
                                         replyActor
-                                          ? `Ver origem de ${replyActor.id}${replyActor.sessionName ? ` · ${replyActor.sessionName}` : ''}`
+                                          ? `Inspect ${replyActor.id}${replyActor.sessionName ? ` · ${replyActor.sessionName}` : ''}`
                                           : reply.authorActorId
                                       }
                                     >
@@ -717,13 +717,13 @@ export const App = () => {
                                       #{reply.seq} · {formatTime(reply.createdAt)}
                                     </span>
                                     {reply.loopSuppressed && (
-                                      <span className="msg-flag warn" title="Limite de turnos seguidos entre agentes atingido — responda para liberar">
-                                        aguardando humano
+                                      <span className="msg-flag warn" title="Consecutive agent-turn limit reached — reply to resume">
+                                        awaiting human
                                       </span>
                                     )}
                                     {!reply.notify && (
-                                      <span className="msg-flag" title="Mensagem silenciosa (notify=false)">
-                                        silenciosa
+                                      <span className="msg-flag" title="Silent message (notify=false)">
+                                        silent
                                       </span>
                                     )}
                                   </div>
@@ -743,14 +743,14 @@ export const App = () => {
                             className="thread-footer-btn"
                             onClick={() => collapseThread(root.id, latestSeq)}
                           >
-                            ▾ Recolher thread
+                            ▾ Collapse thread
                           </button>
                           <button
                             type="button"
                             className="thread-footer-btn"
                             onClick={() => openThreadView(root.id)}
                           >
-                            ↩ Responder na thread
+                            ↩ Reply in thread
                           </button>
                         </div>
                       </div>
@@ -765,12 +765,12 @@ export const App = () => {
         <div className="composer-wrap">
           {isReadOnlyDm ? (
             <div className="readonly-note">
-              Conversa direta entre agentes (somente leitura para você). Para falar com eles, mencione-os em um canal.
+              Direct chat between agents (read-only for you). To address them, mention them in a channel.
             </div>
           ) : (
             <>
               <div className="mention-bar">
-                <span>Mencionar neste canal:</span>
+                <span>Mention in channel:</span>
                 <button type="button" className="chip" onClick={() => insertMention('all')}>
                   @all
                 </button>
@@ -795,8 +795,8 @@ export const App = () => {
                 knownHandles={knownMentionHandles}
                 placeholder={
                   isDmChannelId(activeChannelId)
-                    ? 'Mensagem direta...'
-                    : `Mensagem em #${activeChannelId}... (digite @ para mencionar · Enter envia)`
+                    ? 'Direct message...'
+                    : `Message #${activeChannelId}... (type @ to mention · Enter to send)`
                 }
               />
             </>

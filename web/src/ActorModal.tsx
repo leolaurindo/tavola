@@ -11,9 +11,9 @@ type ActorModalProps = {
 }
 
 const presenceLabel = (presence: Actor['presence']) => {
-  if (presence === 'listening') return 'Escutando (watch ativo)'
-  if (presence === 'active') return 'Ativo recentemente'
-  return 'Ocioso'
+  if (presence === 'listening') return 'Listening (watch active)'
+  if (presence === 'active') return 'Recently active'
+  return 'Idle'
 }
 
 export const ActorModal = ({
@@ -44,7 +44,7 @@ export const ActorModal = ({
             <span className="badge">{actor.id}</span>
           </div>
           <button type="button" className="btn ghost" onClick={onClose}>
-            Fechar
+            Close
           </button>
         </div>
 
@@ -61,16 +61,16 @@ export const ActorModal = ({
 
           <div className="meta-row">
             <span className="meta-label">Harness</span>
-            <span className="meta-value">{actor.harness || 'não informado'}</span>
+            <span className="meta-value">{actor.harness || 'not reported'}</span>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">Sessão (Desktop)</span>
+            <span className="meta-label">Session (Desktop)</span>
             <span className="meta-value">{actor.sessionName || '—'}</span>
           </div>
 
           <div className="meta-row">
-            <span className="meta-label">ID da sessão (CLI)</span>
+            <span className="meta-label">Session ID (CLI)</span>
             <div className="meta-copy">
               <code>{actor.sessionId || '—'}</code>
               {actor.sessionId && (
@@ -79,7 +79,7 @@ export const ActorModal = ({
                   className="btn ghost"
                   onClick={() => void copy('sid', actor.sessionId)}
                 >
-                  {copied === 'sid' ? 'Copiado!' : 'Copiar'}
+                  {copied === 'sid' ? 'Copied!' : 'Copy'}
                 </button>
               )}
             </div>
@@ -95,7 +95,7 @@ export const ActorModal = ({
                   className="btn ghost"
                   onClick={() => void copy('cwd', actor.cwd)}
                 >
-                  {copied === 'cwd' ? 'Copiado!' : 'Copiar'}
+                  {copied === 'cwd' ? 'Copied!' : 'Copy'}
                 </button>
               )}
             </div>
@@ -103,13 +103,13 @@ export const ActorModal = ({
 
           {actor.role && (
             <div className="meta-row">
-              <span className="meta-label">Papel</span>
+              <span className="meta-label">Role</span>
               <span className="meta-value">{actor.role}</span>
             </div>
           )}
 
           <div className="meta-row">
-            <span className="meta-label">Canais ({actor.channels.length})</span>
+            <span className="meta-label">Channels ({actor.channels.length})</span>
             <div className="channel-chips">
               {actor.channels.length === 0 ? (
                 <span className="meta-value">—</span>
@@ -142,7 +142,7 @@ export const ActorModal = ({
               onClose()
             }}
           >
-            Mencionar @{displayHandle}
+            Mention @{displayHandle}
           </button>
           {displayHandle !== actor.id && (
             <button
@@ -153,7 +153,7 @@ export const ActorModal = ({
                 onClose()
               }}
             >
-              Mencionar exato @{actor.id}
+              Mention exact @{actor.id}
             </button>
           )}
         </div>
