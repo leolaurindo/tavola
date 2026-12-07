@@ -1,0 +1,939 @@
+import { randomBytes } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type { SQLInputValue, StatementSync } from 'node:sqlite'
+import {
+  dmChannelId,
+  isDmChannelId,
+  normalizeHandle,
+  parseDmActorIds,
+  parseMentions,
+  parseProvider,
+  resolveMentionsInChannel,
+  slugifyChannel,
+} from '../shared/protocol.ts'
+import type {
+  Actor,
+  ApiResult,
+  Channel,
+  ChannelMembership,
+  Message,
+  ParticipantKind,
+  Provider,
+} from '../shared/types.ts'
+
+type ChannelRow = {
+  id: string
+  name: string
+  kind: string
+  description: string
+  dm_actor_ids: string
+  created_at: number
+  last_seq: number | null
+  message_count: number
+}
+
+type ActorRow = {
+  id: string
+  handle: string
+  kind: string
+  provider: string
+  harness: string
+  session_id: string
+  session_name: string
+  cwd: string
+  role: string
+  last_cursor: number
+  last_seen_at: number
+  joined_at: number
+}
+
+type MemberRow = {
+  channel_id: string
+  actor_id: string
+  handle: string
+  joined_at: number
+}
+
+type MessageRow = {
+  seq: number
+  id: string
+  channel_id: string
+  thread_id: string | null
+  author_actor_id: string
+  author_handle: string
+  author_kind: string
+  author_provider: string
+  body: string
+  mentions: string
+  mentioned_actor_ids: string
+  notify: number
+  loop_suppressed: number
+  created_at: number
+}
+
+const DEFAULT_MAX_AGENT_TURNS = 4
+
+const BASELINE_V2_SCHEMA = `
+CREATE TABLE IF NOT EXISTS channels (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('channel', 'dm')),
+  description TEXT NOT NULL DEFAULT '',
+  dm_actor_ids TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS actors (
+  id TEXT PRIMARY KEY,
+  handle TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('human', 'agent')),
+  provider TEXT NOT NULL DEFAULT 'other',
+  harness TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  session_name TEXT NOT NULL DEFAULT '',
+  cwd TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT '',
+  last_seen_at INTEGER NOT NULL,
+  joined_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_actors_session_id ON actors(session_id) WHERE session_id != '';
+
+CREATE TABLE IF NOT EXISTS channel_members (
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  actor_id TEXT NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
+  handle TEXT NOT NULL,
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY (channel_id, actor_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_members_actor ON channel_members(actor_id);
+
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  channel_id TEXT NOT NULL REFERENCES channels(id),
+  thread_id TEXT,
+  author_actor_id TEXT NOT NULL,
+  author_handle TEXT NOT NULL,
+  author_kind TEXT NOT NULL CHECK (author_kind IN ('human', 'agent')),
+  author_provider TEXT NOT NULL DEFAULT 'other',
+  body TEXT NOT NULL,
+  mentions TEXT NOT NULL DEFAULT '[]',
+  mentioned_actor_ids TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_channel_seq ON messages(channel_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_thread_seq ON messages(thread_id, seq);
+`
+
+const hasColumn = (db: DatabaseSync, table: string, column: string): boolean => {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
+  return rows.some((r) => r.name === column)
+}
+
+/**
+ * Applies incremental schema migrations without ever dropping existing tables or data.
+ */
+const migrate = (db: DatabaseSync) => {
+  const current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+
+  if (current < 2) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(BASELINE_V2_SCHEMA)
+      db.exec('PRAGMA user_version = 2')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  const afterV2 = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (afterV2 < 3) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!hasColumn(db, 'actors', 'last_cursor')) {
+        db.exec('ALTER TABLE actors ADD COLUMN last_cursor INTEGER NOT NULL DEFAULT 0')
+      }
+      if (!hasColumn(db, 'messages', 'notify')) {
+        db.exec('ALTER TABLE messages ADD COLUMN notify INTEGER NOT NULL DEFAULT 1')
+      }
+      if (!hasColumn(db, 'messages', 'loop_suppressed')) {
+        db.exec('ALTER TABLE messages ADD COLUMN loop_suppressed INTEGER NOT NULL DEFAULT 0')
+      }
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS turn_counters (
+          scope_key TEXT PRIMARY KEY,
+          consecutive_agent_turns INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+      db.exec('PRAGMA user_version = 3')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+}
+
+const parseJsonStringArray = (raw: string): string[] => {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed.filter((item): item is string => typeof item === 'string')
+  } catch {
+    // Non-critical JSON array column falls back to empty list.
+  }
+  return []
+}
+
+const toChannel = (row: ChannelRow): Channel => ({
+  id: row.id,
+  name: row.name,
+  kind: row.kind === 'dm' ? 'dm' : 'channel',
+  description: row.description,
+  dmActorIds: parseJsonStringArray(row.dm_actor_ids),
+  createdAt: row.created_at,
+  lastSeq: row.last_seq ?? 0,
+  messageCount: row.message_count,
+})
+
+const toMessage = (row: MessageRow): Message => ({
+  seq: row.seq,
+  id: row.id,
+  channelId: row.channel_id,
+  threadId: row.thread_id,
+  authorActorId: row.author_actor_id,
+  authorHandle: row.author_handle,
+  authorKind: row.author_kind === 'human' ? 'human' : 'agent',
+  authorProvider: parseProvider(row.author_provider),
+  body: row.body,
+  mentions: parseJsonStringArray(row.mentions),
+  mentionedActorIds: parseJsonStringArray(row.mentioned_actor_ids),
+  notify: row.notify !== 0,
+  loopSuppressed: row.loop_suppressed !== 0,
+  createdAt: row.created_at,
+})
+
+const parseMaxTurns = (override?: number): number => {
+  if (override !== undefined && Number.isFinite(override) && override >= 0) {
+    return Math.floor(override)
+  }
+  const envVal = process.env.TAVOLA_MAX_AGENT_TURNS
+  if (envVal !== undefined && envVal.trim() !== '') {
+    const parsed = Number.parseInt(envVal, 10)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  return DEFAULT_MAX_AGENT_TURNS
+}
+
+export type StoredActor = Omit<Actor, 'presence' | 'listeningOn'>
+
+export type StoreOptions = {
+  now?: () => number
+  maxAgentTurns?: number
+}
+
+export type Store = ReturnType<typeof openStore>
+
+export const openStore = (dbPath: string, options: StoreOptions = {}) => {
+  const now = options.now ?? Date.now
+  const maxAgentTurns = parseMaxTurns(options.maxAgentTurns)
+
+  if (dbPath !== ':memory:') {
+    mkdirSync(dirname(dbPath), { recursive: true })
+  }
+
+  const db = new DatabaseSync(dbPath)
+  if (dbPath !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL')
+  }
+  db.exec('PRAGMA foreign_keys = ON')
+  migrate(db)
+
+  const statements = new Map<string, StatementSync>()
+  const stmt = (sql: string): StatementSync => {
+    let prepared = statements.get(sql)
+    if (!prepared) {
+      prepared = db.prepare(sql)
+      statements.set(sql, prepared)
+    }
+    return prepared
+  }
+
+  let savepoints = 0
+  const tx = <T>(fn: () => T): T => {
+    const isOuter = !db.isTransaction
+    const sp = `sp_${(savepoints += 1)}`
+    db.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`)
+    try {
+      const value = fn()
+      db.exec(isOuter ? 'COMMIT' : `RELEASE ${sp}`)
+      return value
+    } catch (error) {
+      db.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO ${sp}`)
+      if (!isOuter) db.exec(`RELEASE ${sp}`)
+      throw error
+    }
+  }
+
+  stmt(
+    `INSERT OR IGNORE INTO channels (id, name, kind, description, dm_actor_ids, created_at)
+     VALUES ('general', 'general', 'channel', 'Sala principal da Távola', '[]', ?)`,
+  ).run(now())
+
+  const latestSeq = (): number => {
+    const row = stmt('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages').get() as { seq: number }
+    return row.seq
+  }
+
+  const membershipsForActor = (actorId: string): ChannelMembership[] => {
+    const rows = stmt(
+      `SELECT channel_id, actor_id, handle, joined_at
+       FROM channel_members
+       WHERE actor_id = ?
+       ORDER BY joined_at ASC`,
+    ).all(actorId) as unknown as MemberRow[]
+    return rows.map((r) => ({
+      channelId: r.channel_id,
+      handle: r.handle,
+      joinedAt: r.joined_at,
+    }))
+  }
+
+  const membersOfChannel = (channelId: string): { actorId: string; handle: string }[] => {
+    const rows = stmt(
+      `SELECT channel_id, actor_id, handle, joined_at
+       FROM channel_members
+       WHERE channel_id = ?
+       ORDER BY joined_at ASC`,
+    ).all(channelId) as unknown as MemberRow[]
+    return rows.map((r) => ({ actorId: r.actor_id, handle: r.handle }))
+  }
+
+  const toStoredActor = (row: ActorRow): StoredActor => ({
+    id: row.id,
+    handle: row.handle,
+    kind: row.kind === 'human' ? 'human' : 'agent',
+    provider: parseProvider(row.provider),
+    harness: row.harness,
+    sessionId: row.session_id,
+    sessionName: row.session_name,
+    cwd: row.cwd,
+    role: row.role,
+    channels: membershipsForActor(row.id),
+    lastCursor: row.last_cursor,
+    lastSeenAt: row.last_seen_at,
+    joinedAt: row.joined_at,
+  })
+
+  const listChannels = (): Channel[] => {
+    const rows = stmt(
+      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.created_at,
+              MAX(m.seq) AS last_seq, COUNT(m.seq) AS message_count
+       FROM channels c
+       LEFT JOIN messages m ON m.channel_id = c.id
+       GROUP BY c.id
+       ORDER BY CASE WHEN c.id = 'general' THEN 0 ELSE 1 END,
+                CASE WHEN c.kind = 'channel' THEN 0 ELSE 1 END,
+                COALESCE(MAX(m.seq), 0) DESC,
+                c.created_at ASC`,
+    ).all() as unknown as ChannelRow[]
+    return rows.map(toChannel)
+  }
+
+  const getChannel = (id: string): Channel | null => {
+    const row = stmt(
+      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.created_at,
+              MAX(m.seq) AS last_seq, COUNT(m.seq) AS message_count
+       FROM channels c
+       LEFT JOIN messages m ON m.channel_id = c.id
+       WHERE c.id = ?
+       GROUP BY c.id`,
+    ).get(id) as unknown as ChannelRow | undefined
+    return row ? toChannel(row) : null
+  }
+
+  const createChannel = (input: {
+    name: string
+    description?: string
+  }): ApiResult<{ channel: Channel; created: boolean }> => {
+    const slug = slugifyChannel(input.name)
+    if (!slug) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid_channel',
+        error: 'Channel name must use letters, numbers, dashes or underscores (1–48 chars).',
+      }
+    }
+    const existing = getChannel(slug)
+    if (existing) return { ok: true, data: { channel: existing, created: false } }
+    const description = (input.description ?? '').trim().slice(0, 240)
+    stmt(
+      `INSERT INTO channels (id, name, kind, description, dm_actor_ids, created_at)
+       VALUES (?, ?, 'channel', ?, '[]', ?)`,
+    ).run(slug, slug, description, now())
+    const channel = getChannel(slug)
+    if (!channel) return { ok: false, status: 500, error: 'Failed to read created channel.' }
+    return { ok: true, data: { channel, created: true } }
+  }
+
+  const getActor = (actorId: string): StoredActor | null => {
+    const row = stmt(
+      `SELECT id, handle, kind, provider, harness, session_id, session_name, cwd, role,
+              last_cursor, last_seen_at, joined_at
+       FROM actors WHERE id = ?`,
+    ).get(actorId) as unknown as ActorRow | undefined
+    return row ? toStoredActor(row) : null
+  }
+
+  const findActorBySessionId = (sessionId: string): StoredActor | null => {
+    if (!sessionId) return null
+    const row = stmt(
+      `SELECT id, handle, kind, provider, harness, session_id, session_name, cwd, role,
+              last_cursor, last_seen_at, joined_at
+       FROM actors WHERE session_id = ? LIMIT 1`,
+    ).get(sessionId) as unknown as ActorRow | undefined
+    return row ? toStoredActor(row) : null
+  }
+
+  const listActors = (): StoredActor[] => {
+    const rows = stmt(
+      `SELECT id, handle, kind, provider, harness, session_id, session_name, cwd, role,
+              last_cursor, last_seen_at, joined_at
+       FROM actors
+       ORDER BY CASE WHEN kind = 'human' THEN 0 ELSE 1 END, last_seen_at DESC, id ASC`,
+    ).all() as unknown as ActorRow[]
+    return rows.map(toStoredActor)
+  }
+
+  const allocateActorId = (kind: ParticipantKind, base: string): string => {
+    if (kind === 'human') {
+      if (!getActor(base)) return base
+      let n = 2
+      while (getActor(`${base}-${n}`)) n += 1
+      return `${base}-${n}`
+    }
+    let n = 1
+    while (getActor(`${base}-${n}`)) n += 1
+    return `${base}-${n}`
+  }
+
+  const pickChannelHandle = (
+    channelId: string,
+    actorId: string,
+    desired: string,
+  ): { handle: string; adjusted: boolean } => {
+    const taken = new Set(
+      membersOfChannel(channelId)
+        .filter((m) => m.actorId !== actorId)
+        .map((m) => m.handle),
+    )
+    if (!taken.has(desired)) return { handle: desired, adjusted: false }
+    let n = 2
+    while (taken.has(`${desired}-${n}`)) n += 1
+    return { handle: `${desired}-${n}`, adjusted: true }
+  }
+
+  const ensureDmChannel = (actorA: StoredActor, actorB: StoredActor): { channel: Channel; created: boolean } => {
+    const id = dmChannelId(actorA.id, actorB.id)
+    const existing = getChannel(id)
+    if (existing) return { channel: existing, created: false }
+    const ids = parseDmActorIds(id)
+    const first = ids[0] === actorA.id ? actorA : actorB
+    const second = ids[0] === actorA.id ? actorB : actorA
+    const name = `${first.handle} ↔ ${second.handle}`
+    stmt(
+      `INSERT OR IGNORE INTO channels (id, name, kind, description, dm_actor_ids, created_at)
+       VALUES (?, ?, 'dm', '', ?, ?)`,
+    ).run(id, name, JSON.stringify(ids), now())
+    return { channel: getChannel(id)!, created: true }
+  }
+
+  const joinActor = (input: {
+    actorId?: string
+    handle?: string
+    channel?: string
+    kind?: ParticipantKind
+    provider?: Provider
+    harness?: string
+    sessionId?: string
+    sessionName?: string
+    cwd?: string
+    role?: string
+  }): ApiResult<{
+    actor: StoredActor
+    channel: Channel
+    channelCreated: boolean
+    channelHandle: string
+    handleAdjusted: boolean
+  }> => {
+    return tx(() => {
+      const ts = now()
+      const cleanSessionId = (input.sessionId ?? '').trim().slice(0, 128)
+      const requestedId = input.actorId ? normalizeHandle(input.actorId) : null
+      const existing =
+        (requestedId ? getActor(requestedId) : null) ??
+        (cleanSessionId ? findActorBySessionId(cleanSessionId) : null)
+
+      const kind: ParticipantKind =
+        input.kind ?? existing?.kind ?? (input.provider === 'human' ? 'human' : 'agent')
+      const provider: Provider = input.provider
+        ? parseProvider(input.provider, kind === 'human' ? 'human' : 'other')
+        : existing?.provider ?? (kind === 'human' ? 'human' : 'other')
+
+      let desiredHandle: string | null = null
+      if (input.handle !== undefined && input.handle.trim() !== '') {
+        desiredHandle = normalizeHandle(input.handle)
+        if (!desiredHandle) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'invalid_handle',
+            error: 'Handle must start with a letter and use 1–32 lowercase letters, numbers, dashes or underscores.',
+          }
+        }
+      } else {
+        desiredHandle = existing?.handle ?? (kind === 'human' ? 'human' : provider !== 'other' ? provider : 'agent')
+      }
+
+      const actorId = existing
+        ? existing.id
+        : requestedId && !getActor(requestedId)
+          ? requestedId
+          : allocateActorId(kind, kind === 'human' ? desiredHandle : provider !== 'other' ? provider : desiredHandle)
+
+      const harness = (input.harness ?? existing?.harness ?? '').trim().slice(0, 64)
+      const sessionId = cleanSessionId || existing?.sessionId || ''
+      const sessionName = (input.sessionName ?? existing?.sessionName ?? '').trim().slice(0, 120)
+      const cwd = (input.cwd ?? existing?.cwd ?? '').trim().slice(0, 512)
+      const role = (input.role ?? existing?.role ?? '').trim().slice(0, 160)
+      const initialCursor = existing ? existing.lastCursor : latestSeq()
+
+      stmt(
+        `INSERT INTO actors (
+           id, handle, kind, provider, harness, session_id, session_name, cwd, role,
+           last_cursor, last_seen_at, joined_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           handle = excluded.handle,
+           kind = excluded.kind,
+           provider = excluded.provider,
+           harness = excluded.harness,
+           session_id = excluded.session_id,
+           session_name = excluded.session_name,
+           cwd = excluded.cwd,
+           role = excluded.role,
+           last_seen_at = excluded.last_seen_at`,
+      ).run(actorId, desiredHandle, kind, provider, harness, sessionId, sessionName, cwd, role, initialCursor, ts, ts)
+
+      const channelName = (input.channel ?? 'general').trim() || 'general'
+      const chResult = createChannel({ name: channelName })
+      if (!chResult.ok) return chResult
+
+      const { channel, created: channelCreated } = chResult.data
+      const { handle: channelHandle, adjusted: handleAdjusted } = pickChannelHandle(
+        channel.id,
+        actorId,
+        desiredHandle,
+      )
+
+      stmt(
+        `INSERT INTO channel_members (channel_id, actor_id, handle, joined_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(channel_id, actor_id) DO UPDATE SET handle = excluded.handle`,
+      ).run(channel.id, actorId, channelHandle, ts)
+
+      const actor = getActor(actorId)
+      if (!actor) return { ok: false, status: 500, error: 'Failed to load joined actor.' }
+
+      return {
+        ok: true,
+        data: {
+          actor,
+          channel: getChannel(channel.id) ?? channel,
+          channelCreated,
+          channelHandle,
+          handleAdjusted,
+        },
+      }
+    })
+  }
+
+  const leaveChannel = (actorId: string, channelId: string): StoredActor | null => {
+    stmt('DELETE FROM channel_members WHERE actor_id = ? AND channel_id = ?').run(actorId, channelId)
+    return getActor(actorId)
+  }
+
+  const touchActor = (actorId: string): StoredActor | null => {
+    const existing = getActor(actorId)
+    if (!existing) return null
+    stmt('UPDATE actors SET last_seen_at = ? WHERE id = ?').run(now(), actorId)
+    return getActor(actorId)
+  }
+
+  const advanceCursor = (actorId: string, cursor: number): StoredActor | null => {
+    const existing = getActor(actorId)
+    if (!existing) return null
+    const safeCursor = Math.max(existing.lastCursor, Math.floor(cursor))
+    stmt('UPDATE actors SET last_cursor = ?, last_seen_at = ? WHERE id = ?').run(safeCursor, now(), actorId)
+    return getActor(actorId)
+  }
+
+  const resolveRecipientActor = (sender: StoredActor, rawTo: string): StoredActor | null => {
+    const key = normalizeHandle(rawTo)
+    if (!key) return null
+    const exact = getActor(key)
+    if (exact) return exact
+
+    const senderChannels = new Set(sender.channels.map((c) => c.channelId))
+    const all = listActors().filter((a) => a.id !== sender.id)
+    const sharedMatch = all.find((a) =>
+      a.channels.some((m) => senderChannels.has(m.channelId) && m.handle === key),
+    )
+    if (sharedMatch) return sharedMatch
+
+    const globalMatches = all.filter((a) => a.handle === key)
+    return globalMatches.length === 1 ? globalMatches[0]! : null
+  }
+
+  const postMessage = (input: {
+    channel?: string
+    to?: string
+    threadId?: string | null
+    actorId?: string
+    as?: string
+    kind?: ParticipantKind
+    provider?: Provider
+    harness?: string
+    body: string
+    afterMessageId?: string
+    notify?: boolean
+  }): ApiResult<{
+    message: Message
+    channel: Channel
+    channelCreated: boolean
+    actor: StoredActor
+    loopSuppressed: boolean
+    agentTurnCount: number
+    maxAgentTurns: number
+  }> => {
+    const body = input.body.trim()
+    if (!body) {
+      return { ok: false, status: 400, code: 'empty_body', error: 'Message body cannot be empty.' }
+    }
+    if (body.length > 16_000) {
+      return { ok: false, status: 400, code: 'body_too_long', error: 'Message body exceeds 16,000 characters.' }
+    }
+    const notify = input.notify !== false
+
+    return tx(() => {
+      const requestedActorId = input.actorId ? normalizeHandle(input.actorId) : null
+      const requestedAs = input.as ? normalizeHandle(input.as) : null
+      if (!requestedActorId && !requestedAs) {
+        return { ok: false, status: 400, code: 'missing_actor', error: 'Provide `actorId` or `as` handle.' }
+      }
+
+      let author =
+        (requestedActorId ? getActor(requestedActorId) : null) ??
+        (requestedAs ? getActor(requestedAs) : null)
+
+      const targetChannelSlug =
+        !input.to && input.channel && !isDmChannelId(input.channel)
+          ? slugifyChannel(input.channel)
+          : 'general'
+
+      if (!author) {
+        const joined = joinActor({
+          actorId: requestedActorId ?? undefined,
+          handle: requestedAs ?? requestedActorId ?? undefined,
+          channel: targetChannelSlug ?? 'general',
+          kind: input.kind,
+          provider: input.provider,
+          harness: input.harness,
+        })
+        if (!joined.ok) return joined
+        author = joined.data.actor
+      } else {
+        author = touchActor(author.id) ?? author
+      }
+
+      let channel: Channel | null = null
+      let channelCreated = false
+      let authorChannelHandle = author.handle
+
+      if (input.to) {
+        const recipient = resolveRecipientActor(author, input.to)
+        if (!recipient || recipient.id === author.id) {
+          return {
+            ok: false,
+            status: 404,
+            code: 'recipient_not_found',
+            error: `Recipient "${input.to}" not found (or ambiguous — pass their exact actorId).`,
+          }
+        }
+        const dm = ensureDmChannel(author, recipient)
+        channel = dm.channel
+        channelCreated = dm.created
+      } else if (input.channel && isDmChannelId(input.channel)) {
+        const ids = parseDmActorIds(input.channel)
+        if (ids.length !== 2) {
+          return { ok: false, status: 400, code: 'invalid_channel', error: 'Malformed DM channel ID.' }
+        }
+        if (!ids.includes(author.id)) {
+          return {
+            ok: false,
+            status: 403,
+            code: 'dm_readonly',
+            error: 'Direct chats between other actors are read-only.',
+          }
+        }
+        const peer = getActor(ids[0] === author.id ? ids[1]! : ids[0]!)
+        if (!peer) {
+          return { ok: false, status: 404, code: 'recipient_not_found', error: 'DM peer no longer exists.' }
+        }
+        const dm = ensureDmChannel(author, peer)
+        channel = dm.channel
+        channelCreated = dm.created
+      } else {
+        const slug = slugifyChannel(input.channel ?? 'general')
+        if (!slug) {
+          return { ok: false, status: 400, code: 'invalid_channel', error: 'Invalid channel name.' }
+        }
+        channel = getChannel(slug)
+        if (!channel) {
+          return { ok: false, status: 404, code: 'channel_not_found', error: `Channel #${slug} does not exist.` }
+        }
+
+        const existingMember = author.channels.find((m) => m.channelId === channel!.id)
+        if (existingMember) {
+          authorChannelHandle = existingMember.handle
+        } else {
+          const picked = pickChannelHandle(channel.id, author.id, author.handle)
+          stmt(
+            `INSERT INTO channel_members (channel_id, actor_id, handle, joined_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(channel_id, actor_id) DO UPDATE SET handle = excluded.handle`,
+          ).run(channel.id, author.id, picked.handle, now())
+          authorChannelHandle = picked.handle
+          author = getActor(author.id) ?? author
+        }
+      }
+
+      let resolvedThreadId: string | null = null
+      if (input.threadId) {
+        const parentRow = stmt('SELECT id, channel_id, thread_id FROM messages WHERE id = ?').get(
+          input.threadId,
+        ) as { id: string; channel_id: string; thread_id: string | null } | undefined
+        if (!parentRow || parentRow.channel_id !== channel.id) {
+          return {
+            ok: false,
+            status: 404,
+            code: 'thread_not_found',
+            error: `Message ${input.threadId} was not found in ${channel.id}.`,
+          }
+        }
+        resolvedThreadId = parentRow.thread_id ?? parentRow.id
+      }
+
+      if (input.afterMessageId) {
+        const latestRow = resolvedThreadId
+          ? (stmt(
+              `SELECT id, seq FROM messages
+               WHERE channel_id = ? AND (id = ? OR thread_id = ?)
+               ORDER BY seq DESC LIMIT 1`,
+            ).get(channel.id, resolvedThreadId, resolvedThreadId) as { id: string; seq: number } | undefined)
+          : (stmt(
+              `SELECT id, seq FROM messages
+               WHERE channel_id = ?
+               ORDER BY seq DESC LIMIT 1`,
+            ).get(channel.id) as { id: string; seq: number } | undefined)
+
+        if (latestRow && latestRow.id !== input.afterMessageId) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'newer_message',
+            latestMessageId: latestRow.id,
+            latestSeq: latestRow.seq,
+            error: `Newer message (${latestRow.id}, seq=${latestRow.seq}) arrived since ${input.afterMessageId}. Read updates first.`,
+          }
+        }
+      }
+
+      // Anti-loop tracking per (channel, threadId ?? 'root'): any human message resets the counter.
+      const scopeKey = `${channel.id}:${resolvedThreadId ?? 'root'}`
+      const createdAt = now()
+      let agentTurnCount = 0
+      let loopSuppressed = false
+
+      if (author.kind === 'human') {
+        stmt(
+          `INSERT INTO turn_counters (scope_key, consecutive_agent_turns, updated_at)
+           VALUES (?, 0, ?)
+           ON CONFLICT(scope_key) DO UPDATE SET consecutive_agent_turns = 0, updated_at = excluded.updated_at`,
+        ).run(scopeKey, createdAt)
+      } else if (notify) {
+        const row = stmt('SELECT consecutive_agent_turns FROM turn_counters WHERE scope_key = ?').get(scopeKey) as
+          | { consecutive_agent_turns: number }
+          | undefined
+        agentTurnCount = (row?.consecutive_agent_turns ?? 0) + 1
+        stmt(
+          `INSERT INTO turn_counters (scope_key, consecutive_agent_turns, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(scope_key) DO UPDATE SET
+             consecutive_agent_turns = excluded.consecutive_agent_turns,
+             updated_at = excluded.updated_at`,
+        ).run(scopeKey, agentTurnCount, createdAt)
+        if (maxAgentTurns > 0 && agentTurnCount >= maxAgentTurns) {
+          loopSuppressed = true
+        }
+      }
+
+      const id = `msg_${randomBytes(6).toString('hex')}`
+      const mentions = parseMentions(body)
+      const allActorIds = new Set(listActors().map((a) => a.id))
+      const channelMembers =
+        channel.kind === 'dm'
+          ? channel.dmActorIds
+              .map((actorId) => getActor(actorId))
+              .filter((a): a is StoredActor => a !== null)
+              .map((a) => ({ actorId: a.id, handle: a.handle }))
+          : membersOfChannel(channel.id)
+      const mentionedActorIds =
+        !notify || loopSuppressed
+          ? []
+          : resolveMentionsInChannel(mentions, channelMembers, allActorIds)
+
+      const inserted = stmt(
+        `INSERT INTO messages (
+           id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider,
+           body, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        channel.id,
+        resolvedThreadId,
+        author.id,
+        authorChannelHandle,
+        author.kind,
+        author.provider,
+        body,
+        JSON.stringify(mentions),
+        JSON.stringify(mentionedActorIds),
+        notify ? 1 : 0,
+        loopSuppressed ? 1 : 0,
+        createdAt,
+      )
+
+      const seq = Number(inserted.lastInsertRowid)
+      author = advanceCursor(author.id, seq) ?? author
+
+      const message: Message = {
+        seq,
+        id,
+        channelId: channel.id,
+        threadId: resolvedThreadId,
+        authorActorId: author.id,
+        authorHandle: authorChannelHandle,
+        authorKind: author.kind,
+        authorProvider: author.provider,
+        body,
+        mentions,
+        mentionedActorIds,
+        notify,
+        loopSuppressed,
+        createdAt,
+      }
+
+      const updatedChannel = getChannel(channel.id) ?? channel
+      return {
+        ok: true,
+        data: {
+          message,
+          channel: updatedChannel,
+          channelCreated,
+          actor: author,
+          loopSuppressed,
+          agentTurnCount,
+          maxAgentTurns,
+        },
+      }
+    })
+  }
+
+  const readMessages = (query: {
+    channelId?: string
+    threadId?: string
+    afterSeq?: number
+    beforeSeq?: number
+    limit?: number
+  }): { messages: Message[]; latestSeq: number } => {
+    const limit = Math.max(1, Math.min(query.limit ?? 20, 500))
+    const where: string[] = []
+    const params: SQLInputValue[] = []
+
+    if (query.channelId) {
+      where.push('channel_id = ?')
+      params.push(query.channelId)
+    }
+    if (query.threadId) {
+      where.push('(id = ? OR thread_id = ?)')
+      params.push(query.threadId, query.threadId)
+    }
+    if (query.afterSeq !== undefined) {
+      where.push('seq > ?')
+      params.push(query.afterSeq)
+    }
+    if (query.beforeSeq !== undefined) {
+      where.push('seq < ?')
+      params.push(query.beforeSeq)
+    }
+
+    const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''
+    const isForward = query.afterSeq !== undefined
+    const sql = isForward
+      ? `SELECT seq, id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider,
+                body, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
+         FROM messages ${whereClause}
+         ORDER BY seq ASC LIMIT ?`
+      : `SELECT * FROM (
+           SELECT seq, id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider,
+                  body, mentions, mentioned_actor_ids, notify, loop_suppressed, created_at
+           FROM messages ${whereClause}
+           ORDER BY seq DESC LIMIT ?
+         ) ORDER BY seq ASC`
+
+    const rows = stmt(sql).all(...params, limit) as unknown as MessageRow[]
+    return {
+      messages: rows.map(toMessage),
+      latestSeq: latestSeq(),
+    }
+  }
+
+  const close = () => db.close()
+
+  return {
+    listChannels,
+    getChannel,
+    createChannel,
+    listActors,
+    getActor,
+    membersOfChannel,
+    joinActor,
+    leaveChannel,
+    touchActor,
+    advanceCursor,
+    postMessage,
+    readMessages,
+    latestSeq,
+    maxAgentTurns,
+    close,
+  }
+}

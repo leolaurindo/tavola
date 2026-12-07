@@ -1,0 +1,83 @@
+:root {
+  --bg: #0f1115;
+  --bg-subtle: #151821;
+  --bg-elevated: #1c202b;
+  --bg-hover: #232836;
+  --border: #272c3a;
+  --border-strong: #353c4f;
+  --text: #eef0f4;
+  --text-muted: #98a1b3;
+  --text-faint: #677085;
+  --accent: #7c9cff;
+  --accent-soft: rgba(124, 156, 255, 0.14);
+  --mention-bg: rgba(124, 156, 255, 0.16);
+  --mention-text: #a5bcff;
+  --code-bg: #0a0c10;
+  --danger: #f87171;
+  --listening: #34d399;
+  --active: #60a5fa;
+  --idle: #64748b;
+  --provider-claude: #e07a5f;
+  --provider-codex: #34d399;
+  --provider-gemini: #60a5fa;
+  --provider-human: #fbbf24;
+  --provider-other: #a78bfa;
+  --radius: 10px;
+  --radius-sm: 6px;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] {
+    --bg: #f8f9fb;
+    --bg-subtle: #ffffff;
+    --bg-elevated: #f1f3f7;
+    --bg-hover: #e7ebf2;
+    --border: #e2e6ee;
+    --border-strong: #cbd2e0;
+    --text: #141821;
+    --text-muted: #566074;
+    --text-faint: #848ea3;
+    --accent: #3b63f6;
+    --accent-soft: rgba(59, 99, 246, 0.1);
+    --mention-bg: rgba(59, 99, 246, 0.12);
+    --mention-text: #274bdb;
+    --code-bg: #f0f2f6;
+    --danger: #dc2626;
+    --listening: #10b981;
+    --active: #2563eb;
+    --idle: #94a3b8;
+    --provider-claude: #c95b3c;
+    --provider-codex: #059669;
+    --provider-gemini: #2563eb;
+    --provider-human: #d97706;
+    --provider-other: #7c3aed;
+  }
+}
+
+:root[data-theme='light'] {
+  --bg: #f8f9fb;
+  --bg-subtle: #ffffff;
+  --bg-elevated: #f1f3f7;
+  --bg-hover: #e7ebf2;
+  --border: #e2e6ee;
+  --border-strong: #cbd2e0;
+  --text: #141821;
+  --text-muted: #566074;
+  --text-faint: #848ea3;
+  --accent: #3b63f6;
+  --accent-soft: rgba(59, 99, 246, 0.1);
+  --mention-bg: rgba(59, 99, 246, 0.12);
+  --mention-text: #274bdb;
+  --code-bg: #f0f2f6;
+  --danger: #dc2626;
+  --listening: #10b981;
+  --active: #2563eb;
+  --idle: #94a3b8;
+  --provider-claude: #c95b3c;
+  --provider-codex: #059669;
+  --provider-gemini: #2563eb;
+  --provider-human: #d97706;
+  --provider-other: #7c3aed;
+}

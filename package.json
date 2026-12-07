@@ -1,0 +1,46 @@
+{
+  "name": "tavola",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./server/board.ts",
+    "./server": "./server/board.ts",
+    "./shared": "./shared/protocol.ts",
+    "./types": "./shared/types.ts"
+  },
+  "bin": {
+    "tavola": "./cli/tavola.ts"
+  },
+  "scripts": {
+    "start": "node server/index.ts",
+    "dev": "node --watch server/index.ts & vite --config web/vite.config.ts; wait",
+    "build": "vite build --config web/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "check": "npm run -s typecheck && npm test && npm run -s build",
+    "mcp": "node mcp/server.ts",
+    "setup": "npm run build && node scripts/setup.ts",
+    "uninstall": "node scripts/setup.ts --uninstall",
+    "daemon:restart": "node scripts/setup.ts --restart",
+    "daemon:logs": "tail -f ~/.tavola/daemon.log",
+    "scan": "gitleaks detect --redact --config .gitleaks.toml"
+  },
+  "dependencies": {
+    "marked": "^17.0.6",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "typescript": "^5.8.0",
+    "vite": "^7.0.0"
+  }
+}

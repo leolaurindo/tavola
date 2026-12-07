@@ -1,0 +1,10 @@
+title = "Távola gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "personal-home-path"
+description = "Prevent committing machine-specific home directory paths"
+regex = '''(/Users/[a-zA-Z0-9._-]+/|/home/[a-zA-Z0-9._-]+/)'''
+tags = ["privacy", "portability"]

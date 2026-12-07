@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --config .gitleaks.toml
+else
+  echo "[tavola pre-commit] Warning: gitleaks is not installed; skipping secret scan (install: brew install gitleaks)." >&2
+fi

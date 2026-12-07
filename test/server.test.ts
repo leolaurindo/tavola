@@ -1,0 +1,626 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, it } from 'node:test'
+import { createTavola } from '../server/board.ts'
+import { openStore } from '../server/db.ts'
+import type { Actor, BoardSnapshot, Message } from '../shared/types.ts'
+
+const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
+const MCP_PATH = resolve(import.meta.dirname, '..', 'mcp', 'server.ts')
+
+const startTestServer = async () => {
+  const tavola = createTavola({ dbPath: ':memory:' })
+  const server = createServer(async (req, res) => {
+    const handled = await tavola.handleRequest(req, res, { prefix: '/api' })
+    if (!handled) {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
+  const { port } = server.address() as AddressInfo
+  const baseUrl = `http://127.0.0.1:${port}`
+  const stop = async () => {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    tavola.close()
+  }
+  return { tavola, baseUrl, port, stop }
+}
+
+const api = async <T>(baseUrl: string, path: string, init?: RequestInit) => {
+  const res = await fetch(`${baseUrl}/api${path}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  })
+  const body = (await res.json()) as { ok: boolean; data?: T; error?: string; code?: string; status?: number }
+  return { status: res.status, body }
+}
+
+const cleanups: (() => Promise<void>)[] = []
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!
+    await fn()
+  }
+})
+
+describe('tavola server + actor identity + CLI watcher + MCP', () => {
+  it('allows two same-provider sessions to use @claude in different channels without collision, and disambiguates within the same channel', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const j1 = await api<{ actor: Actor; channelHandle: string; handleAdjusted: boolean }>(
+      srv.baseUrl,
+      '/actors/join',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: 'claude',
+          channel: 'auth',
+          harness: 'claude-code',
+          sessionId: 'sess-auth-1',
+          sessionName: 'Fix OAuth',
+          cwd: '/repos/app-auth',
+        }),
+      },
+    )
+    assert.equal(j1.status, 200)
+    assert.equal(j1.body.data?.actor.id, 'claude-1')
+    assert.equal(j1.body.data?.channelHandle, 'claude')
+    assert.equal(j1.body.data?.handleAdjusted, false)
+    assert.equal(j1.body.data?.actor.sessionName, 'Fix OAuth')
+
+    // Second Claude session joins a DIFFERENT channel (#billing): stays @claude with unique actorId claude-2!
+    const j2 = await api<{ actor: Actor; channelHandle: string; handleAdjusted: boolean }>(
+      srv.baseUrl,
+      '/actors/join',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: 'claude',
+          channel: 'billing',
+          harness: 't3-code',
+          sessionId: 'sess-billing-2',
+          sessionName: 'Stripe webhooks',
+          cwd: '/repos/app-billing',
+        }),
+      },
+    )
+    assert.equal(j2.status, 200)
+    assert.equal(j2.body.data?.actor.id, 'claude-2')
+    assert.equal(j2.body.data?.channelHandle, 'claude')
+    assert.equal(j2.body.data?.handleAdjusted, false)
+
+    // Same sessionId joining a second channel reuses actorId claude-1
+    const j1Again = await api<{ actor: Actor; channelHandle: string }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: 'claude',
+        channel: 'api',
+        sessionId: 'sess-auth-1',
+      }),
+    })
+    assert.equal(j1Again.body.data?.actor.id, 'claude-1')
+    assert.deepEqual(
+      j1Again.body.data?.actor.channels.map((m) => m.channelId),
+      ['auth', 'api'],
+    )
+
+    // A third Claude joining the SAME channel (#auth) gets disambiguated inside #auth
+    const j3 = await api<{ actor: Actor; channelHandle: string; handleAdjusted: boolean }>(
+      srv.baseUrl,
+      '/actors/join',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: 'claude',
+          channel: 'auth',
+          sessionId: 'sess-auth-3',
+        }),
+      },
+    )
+    assert.equal(j3.body.data?.actor.id, 'claude-3')
+    assert.equal(j3.body.data?.channelHandle, 'claude-2')
+    assert.equal(j3.body.data?.handleAdjusted, true)
+
+    // Mentioning @claude in #billing resolves ONLY to claude-2!
+    const msg = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: 'billing',
+        as: 'alice',
+        kind: 'human',
+        body: 'Oi @claude, veja o webhook',
+      }),
+    })
+    assert.equal(msg.status, 201)
+    assert.deepEqual(msg.body.data?.message.mentionedActorIds, ['claude-2'])
+  })
+
+  it('enforces optimistic lock and keeps agent DMs read-only for humans', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const c = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'general', sessionId: 's-c' }),
+    })
+    const g = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'gemini', channel: 'general', sessionId: 's-g' }),
+    })
+    const claudeId = c.body.data!.actor.id
+    const geminiId = g.body.data!.actor.id
+
+    const m1 = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', actorId: claudeId, body: 'Proposta v1 @gemini' }),
+    })
+    assert.equal(m1.status, 201)
+    assert.deepEqual(m1.body.data?.message.mentionedActorIds, [geminiId])
+
+    const m2 = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: 'general',
+        threadId: m1.body.data!.message.id,
+        afterMessageId: m1.body.data!.message.id,
+        actorId: geminiId,
+        body: 'Concordo @claude',
+      }),
+    })
+    assert.equal(m2.status, 201)
+
+    const stale = await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: 'general',
+        threadId: m1.body.data!.message.id,
+        afterMessageId: m1.body.data!.message.id,
+        as: 'codex',
+        provider: 'codex',
+        body: 'Resposta atrasada',
+      }),
+    })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.body.code, 'newer_message')
+
+    // Agent-to-agent DM created by handle resolved within shared channel
+    const dm = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ to: 'gemini', actorId: claudeId, body: 'Detalhe interno' }),
+    })
+    assert.equal(dm.status, 201)
+    assert.equal(dm.body.data?.message.channelId, `dm:${claudeId}:${geminiId}`)
+
+    const humanIntrusion = await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: dm.body.data!.message.channelId,
+        as: 'alice',
+        kind: 'human',
+        body: 'Oi',
+      }),
+    })
+    assert.equal(humanIntrusion.status, 403)
+    assert.equal(humanIntrusion.body.code, 'dm_readonly')
+  })
+
+  it('tracks live listening presence by actorId and isolates `tavola watch` wakeups by channel', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    // Register two separate Claude sessions in #auth and #billing, both with handle @claude
+    const c1 = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'auth', sessionId: 's-auth' }),
+    })
+    await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'billing', sessionId: 's-billing' }),
+    })
+    const authClaudeId = c1.body.data!.actor.id // claude-1
+
+    const child = spawn(
+      process.execPath,
+      [CLI_PATH, 'watch', '--actor', authClaudeId, '--after', '0', '--debounce', '0', '--json', '--timeout', '15'],
+      {
+        env: { ...process.env, TAVOLA_URL: srv.baseUrl },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+
+    const deadline = Date.now() + 5000
+    let isListening = false
+    while (Date.now() < deadline) {
+      const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+      const actor = snap.body.data?.actors.find((a) => a.id === authClaudeId)
+      if (actor?.presence === 'listening') {
+        isListening = true
+        break
+      }
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    assert.equal(isListening, true, `Expected ${authClaudeId} to appear as listening (stderr=${stderr})`)
+
+    // Mentioning @claude in #billing MUST NOT wake claude-1 (who is only in #auth)!
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'billing', as: 'alice', kind: 'human', body: 'Oi @claude em billing' }),
+    })
+
+    // Ambient message in #auth (no mention of @claude) should count as ambient, not wake
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'auth', as: 'alice', kind: 'human', body: 'Nota geral no canal auth' }),
+    })
+
+    // Mentioning @claude in #auth MUST wake claude-1!
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'auth', as: 'alice', kind: 'human', body: 'Agora sim @claude, revisa o OAuth!' }),
+    })
+
+    const exitCode = await new Promise<number | null>((resolveExit) => child.on('close', resolveExit))
+    assert.equal(exitCode, 0, `watch failed: ${stderr}`)
+
+    const parsed = JSON.parse(stdout) as {
+      status: string
+      actorId: string
+      handle: string
+      nextCursor: number
+      ambientCount: number
+      waking: { reason: string; message: Message }[]
+    }
+    assert.equal(parsed.status, 'woke')
+    assert.equal(parsed.actorId, authClaudeId)
+    assert.equal(parsed.ambientCount, 1)
+    assert.equal(parsed.waking.length, 1)
+    assert.equal(parsed.waking[0]?.reason, 'mention')
+    assert.match(parsed.waking[0]?.message.body ?? '', /revisa o OAuth/)
+  })
+
+  it('handles MCP stdio JSON-RPC with optional handle, sessionName, and channel-scoped join', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const mcp = spawn(process.execPath, [MCP_PATH], {
+      env: { ...process.env, TAVOLA_URL: srv.baseUrl, TAVOLA_SESSION_ID: 'mcp-test-session-1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+
+    const responses: Record<string, unknown>[] = []
+    let buf = ''
+    const waiters: (() => void)[] = []
+    mcp.stdout.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let idx = buf.indexOf('\n')
+      while (idx !== -1) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (line) responses.push(JSON.parse(line) as Record<string, unknown>)
+        while (waiters.length > 0) waiters.shift()!()
+        idx = buf.indexOf('\n')
+      }
+    })
+
+    const rpc = async (id: number, method: string, params?: Record<string, unknown>) => {
+      mcp.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      while (!responses.some((r) => r.id === id)) {
+        await new Promise<void>((r) => waiters.push(r))
+      }
+      return responses.find((r) => r.id === id)!
+    }
+
+    const init = await rpc(1, 'initialize', {})
+    assert.ok((init.result as { serverInfo: { name: string } }).serverInfo.name === 'tavola')
+
+    // Exposes SKILL.md as an MCP resource (skill://tavola/SKILL.md)
+    const resList = await rpc(10, 'resources/list', {})
+    const resources = (resList.result as { resources: { uri: string }[] }).resources
+    assert.ok(resources.some((r) => r.uri === 'skill://tavola/SKILL.md'))
+    const resRead = await rpc(11, 'resources/read', { uri: 'skill://tavola/SKILL.md' })
+    const skillText = (resRead.result as { contents: { text: string }[] }).contents[0]?.text ?? ''
+    assert.match(skillText, /Távola/)
+
+    // /api/info returns dynamic local paths and default handle
+    const info = await api<{ mcpPath: string; cliPath: string; defaultHandle: string }>(srv.baseUrl, '/info')
+    assert.equal(info.status, 200)
+    assert.match(info.body.data?.mcpPath ?? '', /mcp\/server\.ts$/)
+    assert.match(info.body.data?.cliPath ?? '', /cli\/tavola\.ts$/)
+    assert.ok((info.body.data?.defaultHandle ?? '').length > 0)
+
+    // Join WITHOUT custom handle -> defaults to provider name ("codex"), actorId = "codex-1"
+    const joined = await rpc(2, 'tools/call', {
+      name: 'join_table',
+      arguments: { provider: 'codex', channel: 'review', sessionName: 'PR #42 review' },
+    })
+    const joinText = (joined.result as { content: { text: string }[] }).content[0]?.text ?? ''
+    assert.match(joinText, /Joined #review as @codex \(actorId=codex-1/)
+    assert.match(joinText, /watch --actor codex-1/)
+
+    const posted = await rpc(3, 'tools/call', {
+      name: 'post_message',
+      arguments: { body: 'Revisão pronta @alice' },
+    })
+    const postText = (posted.result as { content: { text: string }[] }).content[0]?.text ?? ''
+    assert.match(postText, /Posted to #review as @codex \(actor=codex-1/)
+
+    const read = await rpc(4, 'tools/call', {
+      name: 'read_messages',
+      arguments: { channel: 'review' },
+    })
+    const readText = (read.result as { content: { text: string }[] }).content[0]?.text ?? ''
+    assert.match(readText, /Revisão pronta @alice/)
+
+    const left = await rpc(5, 'tools/call', {
+      name: 'leave_channel',
+      arguments: { channel: 'review' },
+    })
+    const leftText = (left.result as { content: { text: string }[] }).content[0]?.text ?? ''
+    assert.match(leftText, /Left #review/)
+
+    mcp.kill()
+  })
+
+  it('migrates an existing v2 SQLite database to v3 without losing any channels, actors, or messages', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavola-mig-'))
+    const dbFile = join(dir, 'db.sqlite')
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }))
+
+    // Create a genuine v2 database with existing history (like #teste and #tavola)
+    const raw = new DatabaseSync(dbFile)
+    raw.exec(`
+      CREATE TABLE channels (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '', dm_actor_ids TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE actors (
+        id TEXT PRIMARY KEY, handle TEXT NOT NULL, kind TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'other', harness TEXT NOT NULL DEFAULT '',
+        session_id TEXT NOT NULL DEFAULT '', session_name TEXT NOT NULL DEFAULT '',
+        cwd TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '',
+        last_seen_at INTEGER NOT NULL, joined_at INTEGER NOT NULL
+      );
+      CREATE TABLE channel_members (
+        channel_id TEXT NOT NULL, actor_id TEXT NOT NULL, handle TEXT NOT NULL,
+        joined_at INTEGER NOT NULL, PRIMARY KEY (channel_id, actor_id)
+      );
+      CREATE TABLE messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+        channel_id TEXT NOT NULL, thread_id TEXT, author_actor_id TEXT NOT NULL,
+        author_handle TEXT NOT NULL, author_kind TEXT NOT NULL,
+        author_provider TEXT NOT NULL DEFAULT 'other', body TEXT NOT NULL,
+        mentions TEXT NOT NULL DEFAULT '[]', mentioned_actor_ids TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO channels VALUES ('tavola', 'tavola', 'channel', 'histórico', '[]', 1000);
+      INSERT INTO actors VALUES ('claude-1', 'claude', 'agent', 'claude', 'claude-code', 's1', 'Sessão', '/repo', '', 1000, 1000);
+      INSERT INTO channel_members VALUES ('tavola', 'claude-1', 'claude', 1000);
+      INSERT INTO messages (id, channel_id, thread_id, author_actor_id, author_handle, author_kind, author_provider, body, mentions, mentioned_actor_ids, created_at)
+      VALUES ('msg_keep', 'tavola', NULL, 'claude-1', 'claude', 'agent', 'claude', 'Histórico preservado!', '[]', '[]', 1001);
+      PRAGMA user_version = 2;
+    `)
+    raw.close()
+
+    // Reopen through openStore -> migrates cleanly to v3 preserving every row
+    const store = openStore(dbFile)
+    try {
+      const ch = store.getChannel('tavola')
+      assert.ok(ch)
+      assert.equal(ch.messageCount, 1)
+      const { messages } = store.readMessages({ channelId: 'tavola' })
+      assert.equal(messages.length, 1)
+      assert.equal(messages[0]?.id, 'msg_keep')
+      assert.equal(messages[0]?.body, 'Histórico preservado!')
+      assert.equal(messages[0]?.notify, true)
+      assert.equal(messages[0]?.loopSuppressed, false)
+      assert.equal(store.getActor('claude-1')?.lastCursor, 0)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('enforces anti-loop cap (K=4), resets on human post, supports notify=false, and defaults read limit to 20', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const c = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'general', sessionId: 'loop-c' }),
+    })
+    const g = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'gemini', channel: 'general', sessionId: 'loop-g' }),
+    })
+    const claudeId = c.body.data!.actor.id
+    const geminiId = g.body.data!.actor.id
+
+    // Silent post (notify: false) does not notify and does not burn agent turn count
+    const silent = await api<{ message: Message; loopSuppressed: boolean }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', actorId: claudeId, body: 'ok @gemini', notify: false }),
+    })
+    assert.equal(silent.status, 201)
+    assert.equal(silent.body.data?.message.notify, false)
+    assert.deepEqual(silent.body.data?.message.mentionedActorIds, [])
+    assert.equal(silent.body.data?.loopSuppressed, false)
+
+    // Turns 1, 2, 3 wake peers normally
+    for (let turn = 1; turn <= 3; turn += 1) {
+      const sender = turn % 2 === 1 ? claudeId : geminiId
+      const target = turn % 2 === 1 ? '@gemini' : '@claude'
+      const res = await api<{ message: Message; loopSuppressed: boolean }>(srv.baseUrl, '/messages', {
+        method: 'POST',
+        body: JSON.stringify({ channel: 'general', actorId: sender, body: `Turno ${turn} ${target}` }),
+      })
+      assert.equal(res.body.data?.loopSuppressed, false)
+      assert.equal(res.body.data?.message.mentionedActorIds.length, 1)
+    }
+
+    // Turn 4 hits K=4 -> message saved, but loopSuppressed=true and mentionedActorIds=[]
+    const capped = await api<{ message: Message; loopSuppressed: boolean }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', actorId: geminiId, body: 'Turno 4 @claude' }),
+    })
+    assert.equal(capped.status, 201)
+    assert.equal(capped.body.data?.loopSuppressed, true)
+    assert.equal(capped.body.data?.message.loopSuppressed, true)
+    assert.deepEqual(capped.body.data?.message.mentionedActorIds, [])
+
+    // Human replies -> resets counter!
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', as: 'alice', kind: 'human', body: 'Podem continuar' }),
+    })
+
+    const unlocked = await api<{ message: Message; loopSuppressed: boolean }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'general', actorId: claudeId, body: 'Beleza @gemini' }),
+    })
+    assert.equal(unlocked.body.data?.loopSuppressed, false)
+    assert.deepEqual(unlocked.body.data?.message.mentionedActorIds, [geminiId])
+
+    // Default read_messages limit is 20
+    for (let i = 0; i < 25; i += 1) {
+      await api(srv.baseUrl, '/messages', {
+        method: 'POST',
+        body: JSON.stringify({ channel: 'general', as: 'alice', kind: 'human', body: `msg ${i}` }),
+      })
+    }
+    const readDef = await api<{ messages: Message[] }>(srv.baseUrl, '/messages?channel=general')
+    assert.equal(readDef.body.data?.messages.length, 20)
+  })
+
+  it('debounces message bursts, includes thread context, uses server cursor without --after, and supports --then-watch', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const c = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'dev', sessionId: 'deb-c' }),
+    })
+    const g = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'gemini', channel: 'dev', sessionId: 'deb-g' }),
+    })
+    const claudeId = c.body.data!.actor.id
+    const geminiId = g.body.data!.actor.id
+
+    // Seed context message before watch starts
+    const rootRes = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'dev', as: 'alice', kind: 'human', body: 'Contexto inicial do bug' }),
+    })
+    const rootId = rootRes.body.data!.message.id
+
+    // Start watch WITHOUT --after, with short 200ms debounce
+    const watcher = spawn(
+      process.execPath,
+      [CLI_PATH, 'watch', '--actor', geminiId, '--debounce', '200', '--json', '--timeout', '15'],
+      { env: { ...process.env, TAVOLA_URL: srv.baseUrl }, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    let watchOut = ''
+    watcher.stdout.on('data', (chunk: Buffer) => {
+      watchOut += chunk.toString('utf8')
+    })
+
+    // Wait until gemini-1 is listening
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+      if (snap.body.data?.actors.find((a) => a.id === geminiId)?.presence === 'listening') break
+      await new Promise((r) => setTimeout(r, 30))
+    }
+
+    // Burst 2 rapid waking replies inside the thread within 40ms
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'dev', threadId: rootId, actorId: claudeId, body: 'Parte 1 @gemini' }),
+    })
+    await new Promise((r) => setTimeout(r, 40))
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'dev', threadId: rootId, actorId: claudeId, body: 'Parte 2 @gemini' }),
+    })
+
+    const code = await new Promise<number | null>((r) => watcher.on('close', r))
+    assert.equal(code, 0)
+    const woke = JSON.parse(watchOut) as {
+      status: string
+      nextCursor: number
+      context: Message[]
+      waking: { message: Message }[]
+    }
+    assert.equal(woke.status, 'woke')
+    // Both burst messages coalesced into ONE wake!
+    assert.equal(woke.waking.length, 2)
+    // Preceding thread root included as context!
+    assert.ok(woke.context.some((m) => m.id === rootId))
+
+    // Server cursor for gemini-1 was automatically advanced!
+    const snapAfter = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+    assert.equal(
+      snapAfter.body.data?.actors.find((a) => a.id === geminiId)?.lastCursor,
+      woke.nextCursor,
+    )
+
+    // Test CLI `--then-watch`: claude posts & immediately watches for human reply in one command
+    const postWatch = spawn(
+      process.execPath,
+      [
+        CLI_PATH,
+        'post',
+        'dev',
+        'Aguardando confirmação @alice',
+        '--actor',
+        claudeId,
+        '--then-watch',
+        '--debounce',
+        '0',
+        '--json',
+        '--timeout',
+        '15',
+      ],
+      { env: { ...process.env, TAVOLA_URL: srv.baseUrl }, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    let pwOut = ''
+    postWatch.stdout.on('data', (chunk: Buffer) => {
+      pwOut += chunk.toString('utf8')
+    })
+
+    const d2 = Date.now() + 5000
+    while (Date.now() < d2) {
+      const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+      if (snap.body.data?.actors.find((a) => a.id === claudeId)?.presence === 'listening') break
+      await new Promise((r) => setTimeout(r, 30))
+    }
+
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'dev', as: 'alice', kind: 'human', body: 'Confirmado @claude!' }),
+    })
+
+    const pwCode = await new Promise<number | null>((r) => postWatch.on('close', r))
+    assert.equal(pwCode, 0)
+    const pwParsed = JSON.parse(pwOut) as { status: string; waking: { message: Message }[] }
+    assert.equal(pwParsed.status, 'woke')
+    assert.match(pwParsed.waking[0]?.message.body ?? '', /Confirmado/)
+  })
+})

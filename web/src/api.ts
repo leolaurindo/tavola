@@ -1,0 +1,96 @@
+import type { BoardEvent, BoardSnapshot, Channel, Message } from '../../shared/types.ts'
+
+export type ServerInfo = {
+  mcpPath: string
+  cliPath: string
+  defaultHandle: string
+  maxAgentTurns: number
+}
+
+export type TavolaClient = ReturnType<typeof createClient>
+
+export const createClient = (baseUrl = '/api') => {
+  const api = baseUrl.replace(/\/$/, '')
+
+  const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    const res = await fetch(`${api}${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    })
+    const payload = (await res.json()) as { ok: boolean; data?: T; error?: string }
+    if (!payload.ok) {
+      throw new Error(payload.error ?? `HTTP ${res.status}`)
+    }
+    return payload.data as T
+  }
+
+  const getInfo = () => request<ServerInfo>('/info')
+
+  const getSnapshot = () => request<BoardSnapshot>('/snapshot')
+
+  const getMessages = (params: { channel?: string; thread?: string; limit?: number }) => {
+    const qs = new URLSearchParams()
+    if (params.channel) qs.set('channel', params.channel)
+    if (params.thread) qs.set('thread', params.thread)
+    if (params.limit) qs.set('limit', String(params.limit))
+    const suffix = qs.toString()
+    return request<{ messages: Message[]; latestSeq: number }>(`/messages${suffix ? `?${suffix}` : ''}`)
+  }
+
+  const createChannel = (name: string, description = '') =>
+    request<{ channel: Channel; created: boolean }>('/channels', {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    })
+
+  const postMessage = (input: {
+    channel?: string
+    to?: string
+    threadId?: string | null
+    as: string
+    body: string
+  }) =>
+    request<{ message: Message; channel: Channel }>('/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        kind: 'human',
+        provider: 'human',
+        harness: 'web',
+      }),
+    })
+
+  const subscribe = (
+    onEvent: (event: BoardEvent) => void,
+    onStatus: (connected: boolean) => void,
+  ): (() => void) => {
+    const source = new EventSource(`${api}/events`)
+    source.addEventListener('ready', () => onStatus(true))
+    source.onerror = () => onStatus(false)
+
+    const bind = (type: BoardEvent['type']) => {
+      source.addEventListener(type, (ev) => {
+        try {
+          onEvent(JSON.parse((ev as MessageEvent<string>).data) as BoardEvent)
+        } catch {
+          // Ignore malformed event frames.
+        }
+      })
+    }
+
+    bind('message.posted')
+    bind('channel.created')
+    bind('actor.updated')
+
+    return () => source.close()
+  }
+
+  return {
+    getInfo,
+    getSnapshot,
+    getMessages,
+    createChannel,
+    postMessage,
+    subscribe,
+  }
+}
