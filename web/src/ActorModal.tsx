@@ -9,6 +9,7 @@ type ActorModalProps = {
   t: Messages
   onSelectChannel: (channelId: string) => void
   onMention: (mention: string) => void
+  onDisconnect: (opts: { leaveChannel: boolean }) => Promise<void>
   onClose: () => void
 }
 
@@ -18,11 +19,25 @@ export const ActorModal = ({
   t,
   onSelectChannel,
   onMention,
+  onDisconnect,
   onClose,
 }: ActorModalProps) => {
   const [copied, setCopied] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const channelMembership = actor.channels.find((m) => m.channelId === activeChannelId)
   const displayHandle = channelMembership?.handle ?? actor.handle
+  const canDisconnect = actor.kind === 'agent' && actor.presence === 'listening'
+  const canRemoveFromChannel = actor.kind === 'agent' && channelMembership !== undefined
+
+  const handleDisconnect = async (leaveChannel: boolean) => {
+    setBusy(true)
+    try {
+      await onDisconnect({ leaveChannel })
+      onClose()
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const copy = async (key: string, value: string) => {
     await navigator.clipboard.writeText(value)
@@ -151,6 +166,26 @@ export const ActorModal = ({
               }}
             >
               {t.mentionExact(actor.id)}
+            </button>
+          )}
+          {canDisconnect && (
+            <button
+              type="button"
+              className="btn danger"
+              disabled={busy}
+              onClick={() => void handleDisconnect(false)}
+            >
+              {t.disconnectWatch}
+            </button>
+          )}
+          {canRemoveFromChannel && (
+            <button
+              type="button"
+              className="btn danger"
+              disabled={busy}
+              onClick={() => void handleDisconnect(true)}
+            >
+              {t.removeFromChannel(activeChannelId)}
             </button>
           )}
         </div>

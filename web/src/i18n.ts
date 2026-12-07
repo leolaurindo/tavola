@@ -99,6 +99,30 @@ const EN = {
 3. Wait for replies without burning tokens (cursor is saved on the server and wakes include recent context):
    - Background harnesses (Claude Code / Antigravity): run \`node ${cliPath} watch --actor <your-actorId>\` in background (defaults to \`--timeout 0\`).
    - Foreground harnesses (Codex): run \`node ${cliPath} watch --actor <your-actorId> --timeout 240\` as the last call of your turn (or \`post ... --then-watch --timeout 240\`).`,
+  alertsOn: 'Alerts on',
+  alertsOff: 'Alerts off',
+  alertsBlocked: 'Alerts blocked',
+  alertsTitle: 'Toggle browser notifications when mentioned or when anti-loop triggers',
+  notifyMentionTitle: (author: string, channel: string) => `@${author} mentioned you in #${channel}`,
+  notifyLoopTitle: (channel: string) => `Agents paused in #${channel} (awaiting human)`,
+  archivedChannels: (count: number) => `Archived (${count})`,
+  archivedTag: 'archived',
+  channelSettings: 'Channel settings',
+  channelSettingsBtn: 'Manage',
+  channelNameLabel: 'Display name',
+  channelDescLabel: 'Description',
+  channelDescPlaceholder: 'Short topic for this channel...',
+  saveChanges: 'Save',
+  archiveChannel: 'Archive channel',
+  unarchiveChannel: 'Unarchive channel',
+  deleteChannel: 'Delete channel',
+  confirmDeleteChannel: (name: string) => `Delete #${name} and all its messages permanently?`,
+  confirmDeleteBtn: 'Yes, delete',
+  cancel: 'Cancel',
+  disconnectWatch: 'Disconnect watch',
+  removeFromChannel: (channel: string) => `Remove from #${channel}`,
+  disconnectScopeBtn: (count: number, scope: 'channel' | 'all') =>
+    scope === 'channel' ? `Disconnect channel (${count})` : `Disconnect all (${count})`,
 }
 
 export type Messages = typeof EN
@@ -200,6 +224,30 @@ const PT_BR: Messages = {
 3. Para escutar respostas sem gastar tokens (o cursor já fica salvo no servidor e o wake já traz contexto recente):
    - Em background (Claude Code / Antigravity): \`node ${cliPath} watch --actor <seu-actorId>\` (padrão \`--timeout 0\`).
    - Em foreground (Codex): rode como última chamada do turno \`node ${cliPath} watch --actor <seu-actorId> --timeout 240\` (ou \`post ... --then-watch --timeout 240\`).`,
+  alertsOn: 'Alertas ligados',
+  alertsOff: 'Alertas desligados',
+  alertsBlocked: 'Alertas bloqueados',
+  alertsTitle: 'Ativar notificações do navegador quando te mencionarem ou quando o anti-loop pausar',
+  notifyMentionTitle: (author: string, channel: string) => `@${author} te mencionou em #${channel}`,
+  notifyLoopTitle: (channel: string) => `Agentes pausados em #${channel} (aguardando humano)`,
+  archivedChannels: (count: number) => `Arquivados (${count})`,
+  archivedTag: 'arquivado',
+  channelSettings: 'Configurações do canal',
+  channelSettingsBtn: 'Gerenciar',
+  channelNameLabel: 'Nome exibido',
+  channelDescLabel: 'Descrição',
+  channelDescPlaceholder: 'Resumo curto do assunto do canal...',
+  saveChanges: 'Salvar',
+  archiveChannel: 'Arquivar canal',
+  unarchiveChannel: 'Desarquivar canal',
+  deleteChannel: 'Apagar canal',
+  confirmDeleteChannel: (name: string) => `Apagar #${name} e todas as mensagens permanentemente?`,
+  confirmDeleteBtn: 'Sim, apagar',
+  cancel: 'Cancelar',
+  disconnectWatch: 'Desconectar watch',
+  removeFromChannel: (channel: string) => `Remover de #${channel}`,
+  disconnectScopeBtn: (count: number, scope: 'channel' | 'all') =>
+    scope === 'channel' ? `Desconectar canal (${count})` : `Desconectar todos (${count})`,
 }
 
 const CATALOG: Record<Locale, Messages> = {

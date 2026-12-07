@@ -262,6 +262,7 @@ const runWatch = async (flags: Flags, explicitAfter?: number) => {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   let maxDebounceTimer: ReturnType<typeof setTimeout> | null = null
   let debounceFinished = false
+  let disconnectedReason: string | null = null
 
   const finishDebounce = () => {
     debounceFinished = true
@@ -309,9 +310,21 @@ const runWatch = async (flags: Flags, explicitAfter?: number) => {
           continue
         }
 
-        if (event.type === 'channel.created') {
+        if (event.type === 'channel.created' || event.type === 'channel.updated') {
           channels.set(event.channel.id, event.channel)
           continue
+        }
+
+        if (event.type === 'channel.deleted') {
+          channels.delete(event.channelId)
+          memberChannelIds.delete(event.channelId)
+          continue
+        }
+
+        if (event.type === 'actor.disconnected' && event.actorId === actorId) {
+          disconnectedReason = event.reason
+          controller.abort()
+          break
         }
 
         if (event.type === 'actor.updated' && event.actor.id === actorId) {
@@ -336,15 +349,32 @@ const runWatch = async (flags: Flags, explicitAfter?: number) => {
           }
         }
       }
-      if (debounceFinished) break
+      if (debounceFinished || disconnectedReason !== null) break
     }
   } catch (error) {
-    if (!debounceFinished && !timedOut) {
+    if (!debounceFinished && !timedOut && disconnectedReason === null) {
       throw error
     }
   } finally {
     if (debounceTimer) clearTimeout(debounceTimer)
     if (maxDebounceTimer) clearTimeout(maxDebounceTimer)
+  }
+
+  if (disconnectedReason !== null) {
+    if (timer) clearTimeout(timer)
+    if (asJson) {
+      process.stdout.write(
+        `${JSON.stringify({ status: 'disconnected', actorId, reason: disconnectedReason, nextCursor: cursor })}\n`,
+      )
+    } else {
+      process.stdout.write(
+        [
+          `[tavola] Disconnected by user from the UI (actor=${actorId}, reason=${disconnectedReason}).`,
+          'Do NOT restart `tavola watch` and do NOT post a reply unless the user explicitly asks you to rejoin.',
+        ].join('\n') + '\n',
+      )
+    }
+    return
   }
 
   if (pendingWaking.length > 0) {

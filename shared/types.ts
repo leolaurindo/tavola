@@ -18,6 +18,7 @@ export type Channel = {
   kind: ChannelKind
   description: string
   dmActorIds: readonly string[]
+  archived: boolean
   createdAt: number
   lastSeq: number
   messageCount: number
@@ -67,7 +68,10 @@ export type BoardSnapshot = {
 export type BoardEvent =
   | { type: 'message.posted'; message: Message }
   | { type: 'channel.created'; channel: Channel }
+  | { type: 'channel.updated'; channel: Channel }
+  | { type: 'channel.deleted'; channelId: string }
   | { type: 'actor.updated'; actor: Actor }
+  | { type: 'actor.disconnected'; actorId: string; reason: string }
 
 export type WakeReason = 'dm' | 'mention' | 'broadcast' | 'thread' | 'channel'
 

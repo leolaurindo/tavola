@@ -152,6 +152,57 @@ export const createTavola = (options: TavolaOptions) => {
       return true
     }
 
+    if (method === 'POST' && path === '/channels/update') {
+      const parsed = await readJsonBody(req)
+      if (!parsed.ok) {
+        sendJson(res, parsed.status, parsed)
+        return true
+      }
+      const id = optionalString(parsed.data.id)
+      if (!id) {
+        sendJson(res, 400, { ok: false, status: 400, error: 'Missing channel id.' })
+        return true
+      }
+      const result = store.updateChannel({
+        id,
+        name: optionalString(parsed.data.name),
+        description: optionalString(parsed.data.description),
+        archived: typeof parsed.data.archived === 'boolean' ? parsed.data.archived : undefined,
+      })
+      if (!result.ok) {
+        sendJson(res, result.status, result)
+        return true
+      }
+      bus.publish({ type: 'channel.updated', channel: result.data.channel })
+      sendJson(res, 200, result)
+      return true
+    }
+
+    if (method === 'POST' && path === '/channels/delete') {
+      const parsed = await readJsonBody(req)
+      if (!parsed.ok) {
+        sendJson(res, parsed.status, parsed)
+        return true
+      }
+      const id = optionalString(parsed.data.id)
+      if (!id) {
+        sendJson(res, 400, { ok: false, status: 400, error: 'Missing channel id.' })
+        return true
+      }
+      const result = store.deleteChannel(id)
+      if (!result.ok) {
+        sendJson(res, result.status, result)
+        return true
+      }
+      for (const actorId of result.data.affectedActorIds) {
+        const actor = store.getActor(actorId)
+        if (actor) bus.publish({ type: 'actor.updated', actor: bus.withPresence(actor, now()) })
+      }
+      bus.publish({ type: 'channel.deleted', channelId: id })
+      sendJson(res, 200, { ok: true, data: { channelId: id } })
+      return true
+    }
+
     if (method === 'GET' && path === '/actors') {
       const ts = now()
       const actors = store.listActors().map((a) => bus.withPresence(a, ts))
@@ -227,6 +278,66 @@ export const createTavola = (options: TavolaOptions) => {
       const actor = bus.withPresence(updated, now())
       bus.publish({ type: 'actor.updated', actor })
       sendJson(res, 200, { ok: true, data: { actor } })
+      return true
+    }
+
+    if (method === 'POST' && path === '/actors/disconnect') {
+      const parsed = await readJsonBody(req)
+      if (!parsed.ok) {
+        sendJson(res, parsed.status, parsed)
+        return true
+      }
+      const actorId = optionalString(parsed.data.actorId)
+      const channelId = optionalString(parsed.data.channel)
+      const all = parsed.data.all === true
+      const leaveChannel = parsed.data.leaveChannel === true
+      const reason = optionalString(parsed.data.reason) ?? 'disconnected_by_user'
+
+      if (!actorId && !channelId && !all) {
+        sendJson(res, 400, {
+          ok: false,
+          status: 400,
+          error: 'Provide `actorId`, `channel`, or `all: true`.',
+        })
+        return true
+      }
+
+      let disconnectedActorIds: string[] = []
+      if (all) {
+        disconnectedActorIds = bus.disconnectAll(reason)
+      } else if (channelId && !actorId) {
+        const memberIds = store.membersOfChannel(channelId).map((m) => m.actorId)
+        disconnectedActorIds = bus.disconnectActors(memberIds, reason)
+        if (leaveChannel) {
+          for (const id of memberIds) {
+            const a = store.getActor(id)
+            if (a?.kind === 'agent') store.leaveChannel(id, channelId)
+          }
+        }
+      } else if (actorId) {
+        if (!store.getActor(actorId)) {
+          sendJson(res, 404, { ok: false, status: 404, error: `Actor ${actorId} not found.` })
+          return true
+        }
+        disconnectedActorIds = bus.disconnectActors([actorId], reason)
+        if (leaveChannel && channelId) {
+          store.leaveChannel(actorId, channelId)
+        }
+      }
+
+      const toBroadcast = new Set<string>(disconnectedActorIds)
+      if (actorId) toBroadcast.add(actorId)
+      if (leaveChannel && channelId) {
+        for (const a of store.listActors()) toBroadcast.add(a.id)
+      }
+      for (const id of toBroadcast) {
+        const updated = store.getActor(id)
+        if (updated) {
+          bus.publish({ type: 'actor.updated', actor: bus.withPresence(updated, now()) })
+        }
+      }
+
+      sendJson(res, 200, { ok: true, data: { disconnectedActorIds } })
       return true
     }
 
@@ -333,10 +444,16 @@ export const createTavola = (options: TavolaOptions) => {
       res.write(`event: ready\ndata: ${JSON.stringify({ latestSeq: store.latestSeq() })}\n\n`)
 
       const writeEvent = (event: BoardEvent) => {
+        if (res.writableEnded) return
         res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
       }
 
       const unsubscribe = bus.subscribe(writeEvent)
+
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(': ping\n\n')
+      }, 25_000)
+      heartbeat.unref()
 
       let unregisterListener: (() => void) | null = null
       const rawActor = url.searchParams.get('actor')
@@ -345,19 +462,22 @@ export const createTavola = (options: TavolaOptions) => {
         const channelScope = url.searchParams.get('channel') || '*'
         if (store.getActor(watchActorId)) {
           store.touchActor(watchActorId)
-          unregisterListener = bus.registerListener(watchActorId, channelScope)
+          unregisterListener = bus.registerListener(watchActorId, channelScope, (reason) => {
+            clearInterval(heartbeat)
+            unsubscribe()
+            unregisterListener = null
+            if (!res.writableEnded) {
+              const ev: BoardEvent = { type: 'actor.disconnected', actorId: watchActorId, reason }
+              res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
+              res.end()
+            }
+          })
           const updated = store.getActor(watchActorId)
           if (updated) {
             bus.publish({ type: 'actor.updated', actor: bus.withPresence(updated, now()) })
           }
         }
       }
-
-      // 25s ping stays well below Node/undici's 300s default bodyTimeout when watching with --timeout 0.
-      const heartbeat = setInterval(() => {
-        res.write(': ping\n\n')
-      }, 25_000)
-      heartbeat.unref()
 
       const cleanup = () => {
         clearInterval(heartbeat)

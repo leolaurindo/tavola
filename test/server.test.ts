@@ -623,4 +623,91 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     assert.equal(pwParsed.status, 'woke')
     assert.match(pwParsed.waking[0]?.message.body ?? '', /Confirmado/)
   })
+
+  it('updates, archives, and deletes channels while protecting #general, and cleanly disconnects watching agents', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    // Cannot archive or delete #general
+    const archGen = await api(srv.baseUrl, '/channels/update', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'general', archived: true }),
+    })
+    assert.equal(archGen.status, 400)
+    assert.equal(archGen.body.code, 'cannot_archive_general')
+
+    const delGen = await api(srv.baseUrl, '/channels/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'general' }),
+    })
+    assert.equal(delGen.status, 400)
+    assert.equal(delGen.body.code, 'cannot_delete_general')
+
+    // Create, update, archive, unarchive, and delete a regular channel
+    const created = await api<{ channel: { id: string } }>(srv.baseUrl, '/channels', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'ops' }),
+    })
+    assert.equal(created.status, 201)
+
+    const updated = await api<{ channel: { name: string; description: string; archived: boolean } }>(
+      srv.baseUrl,
+      '/channels/update',
+      {
+        method: 'POST',
+        body: JSON.stringify({ id: 'ops', name: 'Operations', description: 'Deploys & alerts', archived: true }),
+      },
+    )
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.data?.channel.name, 'Operations')
+    assert.equal(updated.body.data?.channel.description, 'Deploys & alerts')
+    assert.equal(updated.body.data?.channel.archived, true)
+
+    // Join agent + start real watch process, then disconnect it cleanly via POST /api/actors/disconnect
+    const joined = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'ops', sessionId: 'disc-1' }),
+    })
+    const claudeId = joined.body.data!.actor.id
+
+    const watcher = spawn(
+      process.execPath,
+      [CLI_PATH, 'watch', '--actor', claudeId, '--debounce', '0', '--json', '--timeout', '15'],
+      { env: { ...process.env, TAVOLA_URL: srv.baseUrl }, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    let out = ''
+    watcher.stdout.on('data', (c: Buffer) => {
+      out += c.toString('utf8')
+    })
+
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+      if (snap.body.data?.actors.find((a) => a.id === claudeId)?.presence === 'listening') break
+      await new Promise((r) => setTimeout(r, 30))
+    }
+
+    const disc = await api<{ disconnectedActorIds: string[] }>(srv.baseUrl, '/actors/disconnect', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'ops' }),
+    })
+    assert.equal(disc.status, 200)
+    assert.deepEqual(disc.body.data?.disconnectedActorIds, [claudeId])
+
+    const exitCode = await new Promise<number | null>((r) => watcher.on('close', r))
+    assert.equal(exitCode, 0)
+    const parsed = JSON.parse(out) as { status: string; actorId: string; reason: string }
+    assert.equal(parsed.status, 'disconnected')
+    assert.equal(parsed.actorId, claudeId)
+    assert.equal(parsed.reason, 'disconnected_by_user')
+
+    // Delete #ops cleanly
+    const deleted = await api(srv.baseUrl, '/channels/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'ops' }),
+    })
+    assert.equal(deleted.status, 200)
+    const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+    assert.equal(snap.body.data?.channels.some((c) => c.id === 'ops'), false)
+  })
 })

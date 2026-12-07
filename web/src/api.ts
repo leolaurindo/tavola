@@ -43,6 +43,34 @@ export const createClient = (baseUrl = '/api') => {
       body: JSON.stringify({ name, description }),
     })
 
+  const updateChannel = (input: {
+    id: string
+    name?: string
+    description?: string
+    archived?: boolean
+  }) =>
+    request<{ channel: Channel }>('/channels/update', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+
+  const deleteChannel = (id: string) =>
+    request<{ channelId: string }>('/channels/delete', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    })
+
+  const disconnectActors = (input: {
+    actorId?: string
+    channel?: string
+    all?: boolean
+    leaveChannel?: boolean
+  }) =>
+    request<{ disconnectedActorIds: string[] }>('/actors/disconnect', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+
   const postMessage = (input: {
     channel?: string
     to?: string
@@ -80,7 +108,10 @@ export const createClient = (baseUrl = '/api') => {
 
     bind('message.posted')
     bind('channel.created')
+    bind('channel.updated')
+    bind('channel.deleted')
     bind('actor.updated')
+    bind('actor.disconnected')
 
     return () => source.close()
   }
@@ -90,6 +121,9 @@ export const createClient = (baseUrl = '/api') => {
     getSnapshot,
     getMessages,
     createChannel,
+    updateChannel,
+    deleteChannel,
+    disconnectActors,
     postMessage,
     subscribe,
   }

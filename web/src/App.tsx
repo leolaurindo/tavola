@@ -5,6 +5,7 @@ import type { Actor, BoardEvent, Channel, Message, Provider } from '../../shared
 import { ActorModal } from './ActorModal.tsx'
 import { createClient } from './api.ts'
 import type { ServerInfo } from './api.ts'
+import { ChannelModal } from './ChannelModal.tsx'
 import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
@@ -26,9 +27,9 @@ const loadStoredHandle = (): string => {
   }
 }
 
-const loadCollapsedThreads = (): Record<string, number> => {
+const loadNumberMap = (key: string): Record<string, number> => {
   try {
-    const raw = localStorage.getItem('tavola:collapsed-threads')
+    const raw = localStorage.getItem(key)
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -39,6 +40,14 @@ const loadCollapsedThreads = (): Record<string, number> => {
     return out
   } catch {
     return {}
+  }
+}
+
+const loadAlertsPref = (): boolean => {
+  try {
+    return localStorage.getItem('tavola:alerts') === '1'
+  } catch {
+    return false
   }
 }
 
@@ -62,10 +71,22 @@ export const App = () => {
   const [addingChannel, setAddingChannel] = useState(false)
   const [newChannelName, setNewChannelName] = useState('')
   const [showConnect, setShowConnect] = useState(false)
+  const [showChannelModal, setShowChannelModal] = useState(false)
+  const [showArchived, setShowArchived] = useState(false)
   const [rosterScope, setRosterScope] = useState<'channel' | 'all'>('channel')
   const [inspectedActorId, setInspectedActorId] = useState<string | null>(null)
-  const [collapsedThreads, setCollapsedThreads] = useState<Record<string, number>>(loadCollapsedThreads)
+  const [collapsedThreads, setCollapsedThreads] = useState<Record<string, number>>(() =>
+    loadNumberMap('tavola:collapsed-threads'),
+  )
+  const [channelReadSeq, setChannelReadSeq] = useState<Record<string, number>>(() =>
+    loadNumberMap('tavola:channel-read-seq'),
+  )
+  const [channelUnreadCounts, setChannelUnreadCounts] = useState<Record<string, number>>({})
   const [expandedUnreadAfter, setExpandedUnreadAfter] = useState<Record<string, number>>({})
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(loadAlertsPref)
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  )
   const [theme, setTheme] = useState<'system' | 'dark' | 'light'>('system')
   const [locale, setLocale] = useState<Locale>(loadInitialLocale)
   const t = getMessages(locale)
@@ -73,6 +94,13 @@ export const App = () => {
   const feedRef = useRef<HTMLDivElement | null>(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
+  const normalizedMe = normalizeHandle(myHandle) ?? serverInfo?.defaultHandle ?? 'human'
+  const normalizedMeRef = useRef(normalizedMe)
+  normalizedMeRef.current = normalizedMe
+  const alertsRef = useRef(alertsEnabled)
+  alertsRef.current = alertsEnabled
+  const tRef = useRef(t)
+  tRef.current = t
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -105,6 +133,37 @@ export const App = () => {
   }, [collapsedThreads])
 
   useEffect(() => {
+    try {
+      localStorage.setItem('tavola:channel-read-seq', JSON.stringify(channelReadSeq))
+    } catch {
+      // Storage unavailable in private contexts.
+    }
+  }, [channelReadSeq])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tavola:alerts', alertsEnabled ? '1' : '0')
+    } catch {
+      // Storage unavailable in private contexts.
+    }
+  }, [alertsEnabled])
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return
+      const id = activeChannelRef.current
+      setChannelUnreadCounts((prev) => {
+        if (!prev[id]) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
     client
       .getInfo()
@@ -122,6 +181,17 @@ export const App = () => {
         if (cancelled) return
         setChannels([...snap.channels])
         setActors([...snap.actors])
+        setChannelReadSeq((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const ch of snap.channels) {
+            if (next[ch.id] === undefined) {
+              next[ch.id] = ch.lastSeq
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        })
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err))
@@ -134,6 +204,19 @@ export const App = () => {
             if (prev.some((c) => c.id === event.channel.id)) return prev
             return [...prev, event.channel]
           })
+          return
+        }
+        if (event.type === 'channel.updated') {
+          setChannels((prev) =>
+            prev.map((c) => (c.id === event.channel.id ? event.channel : c)),
+          )
+          return
+        }
+        if (event.type === 'channel.deleted') {
+          setChannels((prev) => prev.filter((c) => c.id !== event.channelId))
+          if (activeChannelRef.current === event.channelId) {
+            setActiveChannelId('general')
+          }
           return
         }
         if (event.type === 'actor.updated') {
@@ -153,8 +236,50 @@ export const App = () => {
                 : c,
             ),
           )
+          const isViewing = msg.channelId === activeChannelRef.current && !document.hidden
           if (msg.channelId === activeChannelRef.current) {
             setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
+          }
+          if (isViewing) {
+            setChannelReadSeq((prev) => ({
+              ...prev,
+              [msg.channelId]: Math.max(prev[msg.channelId] ?? 0, msg.seq),
+            }))
+          } else if (msg.authorActorId !== normalizedMeRef.current) {
+            setChannelUnreadCounts((prev) => ({
+              ...prev,
+              [msg.channelId]: (prev[msg.channelId] ?? 0) + 1,
+            }))
+          }
+
+          // Optional browser notification for mentions or anti-loop pause.
+          const me = normalizedMeRef.current
+          if (
+            alertsRef.current &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            msg.authorActorId !== me &&
+            !isViewing
+          ) {
+            const mentionedMe =
+              msg.mentionedActorIds.includes(me) ||
+              msg.mentions.includes(me) ||
+              msg.mentions.includes('all') ||
+              msg.mentions.includes('everyone')
+            if (mentionedMe || msg.loopSuppressed) {
+              const title = msg.loopSuppressed
+                ? tRef.current.notifyLoopTitle(msg.channelId)
+                : tRef.current.notifyMentionTitle(msg.authorHandle, msg.channelId)
+              const n = new Notification(title, {
+                body: previewText(msg.body),
+                tag: `tavola-${msg.channelId}`,
+              })
+              n.onclick = () => {
+                window.focus()
+                setActiveChannelId(msg.channelId)
+                n.close()
+              }
+            }
           }
         }
       },
@@ -171,11 +296,24 @@ export const App = () => {
     let cancelled = false
     setActiveThreadId(null)
     setExpandedUnreadAfter({})
+    setChannelUnreadCounts((prev) => {
+      if (!prev[activeChannelId]) return prev
+      const next = { ...prev }
+      delete next[activeChannelId]
+      return next
+    })
     client
       .getMessages({ channel: activeChannelId, limit: 200 })
       .then((res) => {
         if (!cancelled) {
           setMessages(res.messages)
+          const maxSeq = res.messages.reduce((acc, m) => Math.max(acc, m.seq), 0)
+          if (maxSeq > 0) {
+            setChannelReadSeq((prev) => ({
+              ...prev,
+              [activeChannelId]: Math.max(prev[activeChannelId] ?? 0, maxSeq),
+            }))
+          }
           setError(null)
         }
       })
@@ -209,7 +347,14 @@ export const App = () => {
     if (el) el.scrollTop = el.scrollHeight
   }, [renderedCount, activeChannelId, activeThreadId])
 
-  const publicChannels = useMemo(() => channels.filter((c) => c.kind === 'channel'), [channels])
+  const publicChannels = useMemo(
+    () => channels.filter((c) => c.kind === 'channel' && !c.archived),
+    [channels],
+  )
+  const archivedChannels = useMemo(
+    () => channels.filter((c) => c.kind === 'channel' && c.archived),
+    [channels],
+  )
   const dmChannels = useMemo(() => channels.filter((c) => c.kind === 'dm'), [channels])
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === activeChannelId) ?? null,
@@ -229,13 +374,54 @@ export const App = () => {
   }, [actors, activeChannel, actorById])
 
   const visibleRoster = rosterScope === 'channel' ? channelActors : actors
+  const listeningInScope = useMemo(
+    () => visibleRoster.filter((a) => a.kind === 'agent' && a.presence === 'listening'),
+    [visibleRoster],
+  )
   const inspectedActor = inspectedActorId ? actorById.get(inspectedActorId) ?? null : null
 
-  const normalizedMe = normalizeHandle(myHandle) ?? serverInfo?.defaultHandle ?? 'human'
   const isReadOnlyDm =
     activeChannel !== null &&
     activeChannel.kind === 'dm' &&
     !activeChannel.dmActorIds.includes(normalizedMe)
+
+  const toggleAlerts = async () => {
+    if (typeof Notification === 'undefined') return
+    if (alertsEnabled) {
+      setAlertsEnabled(false)
+      return
+    }
+    if (Notification.permission === 'granted') {
+      setNotifPerm('granted')
+      setAlertsEnabled(true)
+      return
+    }
+    const perm = await Notification.requestPermission()
+    setNotifPerm(perm)
+    setAlertsEnabled(perm === 'granted')
+  }
+
+  const handleDisconnectScope = async () => {
+    setError(null)
+    try {
+      if (rosterScope === 'channel') {
+        await client.disconnectActors({ channel: activeChannelId })
+      } else {
+        await client.disconnectActors({ all: true })
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const channelUnread = (ch: Channel): { isUnread: boolean; count: number } => {
+    if (ch.id === activeChannelId) return { isUnread: false, count: 0 }
+    const live = channelUnreadCounts[ch.id] ?? 0
+    if (live > 0) return { isUnread: true, count: live }
+    const seen = channelReadSeq[ch.id]
+    if (seen !== undefined && ch.lastSeq > seen) return { isUnread: true, count: 0 }
+    return { isUnread: false, count: 0 }
+  }
 
   const collapseThread = (rootId: string, latestSeq: number) => {
     setCollapsedThreads((prev) => ({ ...prev, [rootId]: latestSeq }))
@@ -422,34 +608,72 @@ export const App = () => {
             </form>
           )}
 
-          {publicChannels.map((ch) => (
-            <button
-              key={ch.id}
-              type="button"
-              className={`nav-item ${activeChannelId === ch.id ? 'active' : ''}`}
-              onClick={() => setActiveChannelId(ch.id)}
-            >
-              <span className="nav-label"># {ch.name}</span>
-              {ch.messageCount > 0 && <span className="badge">{ch.messageCount}</span>}
-            </button>
-          ))}
+          {publicChannels.map((ch) => {
+            const u = channelUnread(ch)
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                className={`nav-item ${activeChannelId === ch.id ? 'active' : ''} ${u.isUnread ? 'unread' : ''}`}
+                onClick={() => setActiveChannelId(ch.id)}
+              >
+                <span className="nav-label"># {ch.name}</span>
+                {u.isUnread ? (
+                  <span className="unread-badge">{u.count > 0 ? `+${u.count}` : '●'}</span>
+                ) : (
+                  ch.messageCount > 0 && <span className="badge">{ch.messageCount}</span>
+                )}
+              </button>
+            )
+          })}
+
+          {archivedChannels.length > 0 && (
+            <div className="archived-section">
+              <button
+                type="button"
+                className="archived-toggle"
+                onClick={() => setShowArchived((v) => !v)}
+              >
+                <span>{showArchived ? '▾' : '▸'} {t.archivedChannels(archivedChannels.length)}</span>
+              </button>
+              {showArchived &&
+                archivedChannels.map((ch) => (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    className={`nav-item archived-item ${activeChannelId === ch.id ? 'active' : ''}`}
+                    onClick={() => setActiveChannelId(ch.id)}
+                  >
+                    <span className="nav-label"># {ch.name}</span>
+                    {ch.messageCount > 0 && <span className="badge">{ch.messageCount}</span>}
+                  </button>
+                ))}
+            </div>
+          )}
 
           {dmChannels.length > 0 && (
             <>
               <div className="section-header section-gap">
                 <span>{t.directChats}</span>
               </div>
-              {dmChannels.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  className={`nav-item ${activeChannelId === ch.id ? 'active' : ''}`}
-                  onClick={() => setActiveChannelId(ch.id)}
-                >
-                  <span className="nav-label">{ch.name}</span>
-                  <span className="badge">{ch.messageCount}</span>
-                </button>
-              ))}
+              {dmChannels.map((ch) => {
+                const u = channelUnread(ch)
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    className={`nav-item ${activeChannelId === ch.id ? 'active' : ''} ${u.isUnread ? 'unread' : ''}`}
+                    onClick={() => setActiveChannelId(ch.id)}
+                  >
+                    <span className="nav-label">{ch.name}</span>
+                    {u.isUnread ? (
+                      <span className="unread-badge">{u.count > 0 ? `+${u.count}` : '●'}</span>
+                    ) : (
+                      <span className="badge">{ch.messageCount}</span>
+                    )}
+                  </button>
+                )
+              })}
             </>
           )}
 
@@ -469,6 +693,16 @@ export const App = () => {
               {t.allActors(actors.length)}
             </button>
           </div>
+
+          {listeningInScope.length > 0 && (
+            <button
+              type="button"
+              className="disconnect-scope-btn"
+              onClick={() => void handleDisconnectScope()}
+            >
+              {t.disconnectScopeBtn(listeningInScope.length, rosterScope)}
+            </button>
+          )}
 
           {visibleRoster.length === 0 ? (
             <div style={{ padding: '6px 8px', color: 'var(--text-faint)', fontSize: 12 }}>
@@ -530,9 +764,34 @@ export const App = () => {
                   : `#${activeChannel.name}`
                 : `#${activeChannelId}`}
             </h1>
+            {activeChannel?.archived && <span className="msg-flag">{t.archivedTag}</span>}
             {activeChannel?.description && <span className="topbar-desc">{activeChannel.description}</span>}
           </div>
           <div className="topbar-actions">
+            {activeChannel?.kind === 'channel' && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setShowChannelModal(true)}
+              >
+                {t.channelSettingsBtn}
+              </button>
+            )}
+            {notifPerm !== 'unsupported' && (
+              <button
+                type="button"
+                className={`btn ghost ${alertsEnabled && notifPerm === 'granted' ? 'alerts-active' : ''}`}
+                onClick={() => void toggleAlerts()}
+                title={t.alertsTitle}
+                disabled={notifPerm === 'denied'}
+              >
+                {notifPerm === 'denied'
+                  ? t.alertsBlocked
+                  : alertsEnabled && notifPerm === 'granted'
+                    ? t.alertsOn
+                    : t.alertsOff}
+              </button>
+            )}
             <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               {t.youPrefix}
               <input
@@ -853,6 +1112,31 @@ export const App = () => {
         />
       )}
 
+      {showChannelModal && activeChannel && activeChannel.kind === 'channel' && (
+        <ChannelModal
+          channel={activeChannel}
+          t={t}
+          onUpdate={async (input) => {
+            try {
+              await client.updateChannel({ id: activeChannel.id, ...input })
+              setError(null)
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err))
+            }
+          }}
+          onDelete={async () => {
+            try {
+              await client.deleteChannel(activeChannel.id)
+              setActiveChannelId('general')
+              setError(null)
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err))
+            }
+          }}
+          onClose={() => setShowChannelModal(false)}
+        />
+      )}
+
       {inspectedActor && (
         <ActorModal
           actor={inspectedActor}
@@ -860,6 +1144,18 @@ export const App = () => {
           t={t}
           onSelectChannel={(id) => setActiveChannelId(id)}
           onMention={(m) => insertMention(m)}
+          onDisconnect={async ({ leaveChannel }) => {
+            try {
+              await client.disconnectActors({
+                actorId: inspectedActor.id,
+                channel: activeChannelId,
+                leaveChannel,
+              })
+              setError(null)
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err))
+            }
+          }}
           onClose={() => setInspectedActorId(null)}
         />
       )}

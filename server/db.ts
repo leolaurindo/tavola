@@ -29,6 +29,7 @@ type ChannelRow = {
   kind: string
   description: string
   dm_actor_ids: string
+  archived: number
   created_at: number
   last_seq: number | null
   message_count: number
@@ -180,6 +181,21 @@ const migrate = (db: DatabaseSync) => {
       throw error
     }
   }
+
+  const afterV3 = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (afterV3 < 4) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!hasColumn(db, 'channels', 'archived')) {
+        db.exec('ALTER TABLE channels ADD COLUMN archived INTEGER NOT NULL DEFAULT 0')
+      }
+      db.exec('PRAGMA user_version = 4')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
 }
 
 const parseJsonStringArray = (raw: string): string[] => {
@@ -198,6 +214,7 @@ const toChannel = (row: ChannelRow): Channel => ({
   kind: row.kind === 'dm' ? 'dm' : 'channel',
   description: row.description,
   dmActorIds: parseJsonStringArray(row.dm_actor_ids),
+  archived: row.archived !== 0,
   createdAt: row.created_at,
   lastSeq: row.last_seq ?? 0,
   messageCount: row.message_count,
@@ -334,12 +351,13 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
 
   const listChannels = (): Channel[] => {
     const rows = stmt(
-      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.created_at,
+      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.archived, c.created_at,
               MAX(m.seq) AS last_seq, COUNT(m.seq) AS message_count
        FROM channels c
        LEFT JOIN messages m ON m.channel_id = c.id
        GROUP BY c.id
        ORDER BY CASE WHEN c.id = 'general' THEN 0 ELSE 1 END,
+                c.archived ASC,
                 CASE WHEN c.kind = 'channel' THEN 0 ELSE 1 END,
                 COALESCE(MAX(m.seq), 0) DESC,
                 c.created_at ASC`,
@@ -349,7 +367,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
 
   const getChannel = (id: string): Channel | null => {
     const row = stmt(
-      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.created_at,
+      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.archived, c.created_at,
               MAX(m.seq) AS last_seq, COUNT(m.seq) AS message_count
        FROM channels c
        LEFT JOIN messages m ON m.channel_id = c.id
@@ -357,6 +375,66 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
        GROUP BY c.id`,
     ).get(id) as unknown as ChannelRow | undefined
     return row ? toChannel(row) : null
+  }
+
+  const updateChannel = (input: {
+    id: string
+    name?: string
+    description?: string
+    archived?: boolean
+  }): ApiResult<{ channel: Channel }> => {
+    const existing = getChannel(input.id)
+    if (!existing) {
+      return { ok: false, status: 404, code: 'channel_not_found', error: `Channel ${input.id} not found.` }
+    }
+    if (existing.id === 'general' && input.archived === true) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'cannot_archive_general',
+        error: 'The #general channel cannot be archived.',
+      }
+    }
+    const nextName =
+      input.name !== undefined && input.name.trim() !== ''
+        ? input.name.trim().slice(0, 48)
+        : existing.name
+    const nextDescription =
+      input.description !== undefined ? input.description.trim().slice(0, 240) : existing.description
+    const nextArchived = input.archived !== undefined ? input.archived : existing.archived
+
+    stmt('UPDATE channels SET name = ?, description = ?, archived = ? WHERE id = ?').run(
+      nextName,
+      nextDescription,
+      nextArchived ? 1 : 0,
+      existing.id,
+    )
+    const updated = getChannel(existing.id)
+    if (!updated) return { ok: false, status: 500, error: 'Failed to reload updated channel.' }
+    return { ok: true, data: { channel: updated } }
+  }
+
+  const deleteChannel = (id: string): ApiResult<{ channelId: string; affectedActorIds: string[] }> => {
+    if (id === 'general') {
+      return {
+        ok: false,
+        status: 400,
+        code: 'cannot_delete_general',
+        error: 'The #general channel cannot be deleted.',
+      }
+    }
+    const existing = getChannel(id)
+    if (!existing) {
+      return { ok: false, status: 404, code: 'channel_not_found', error: `Channel ${id} not found.` }
+    }
+    return tx(() => {
+      const affectedActorIds = membersOfChannel(id).map((m) => m.actorId)
+      stmt('DELETE FROM messages WHERE channel_id = ?').run(id)
+      stmt('DELETE FROM channel_members WHERE channel_id = ?').run(id)
+      stmt('DELETE FROM turn_counters WHERE scope_key LIKE ?').run(`${id}:%`)
+      stmt('DELETE FROM channels WHERE id = ?').run(id)
+      return { ok: true, data: { channelId: id, affectedActorIds } }
+    })
   }
 
   const createChannel = (input: {
@@ -923,6 +1001,8 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     listChannels,
     getChannel,
     createChannel,
+    updateChannel,
+    deleteChannel,
     listActors,
     getActor,
     membersOfChannel,
