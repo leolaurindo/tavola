@@ -17,6 +17,7 @@
   --listening: #34d399;
   --active: #60a5fa;
   --idle: #64748b;
+  --dropped: #f59e0b;
   --provider-claude: #e07a5f;
   --provider-codex: #34d399;
   --provider-gemini: #60a5fa;
@@ -48,6 +49,7 @@
     --listening: #10b981;
     --active: #2563eb;
     --idle: #94a3b8;
+    --dropped: #d97706;
     --provider-claude: #c95b3c;
     --provider-codex: #059669;
     --provider-gemini: #2563eb;
@@ -75,6 +77,7 @@
   --listening: #10b981;
   --active: #2563eb;
   --idle: #94a3b8;
+  --dropped: #d97706;
   --provider-claude: #c95b3c;
   --provider-codex: #059669;
   --provider-gemini: #2563eb;

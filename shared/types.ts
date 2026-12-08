@@ -2,7 +2,7 @@ export type ParticipantKind = 'human' | 'agent'
 
 export type Provider = 'human' | 'claude' | 'codex' | 'gemini' | 'other'
 
-export type PresenceState = 'listening' | 'active' | 'idle'
+export type PresenceState = 'listening' | 'active' | 'idle' | 'dropped'
 
 export type ChannelKind = 'channel' | 'dm'
 

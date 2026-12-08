@@ -23,10 +23,12 @@ const startTestServer = async () => {
       res.end()
     }
   })
+  server.requestTimeout = 0
   await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
   const { port } = server.address() as AddressInfo
   const baseUrl = `http://127.0.0.1:${port}`
   const stop = async () => {
+    server.closeAllConnections()
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
     tavola.close()
   }
@@ -709,5 +711,80 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     assert.equal(deleted.status, 200)
     const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
     assert.equal(snap.body.data?.channels.some((c) => c.id === 'ops'), false)
+  })
+
+  it('supports GET /api/watch HTTP long-poll (curl-compatible) and distinguishes dropped watchers from clean wake/disconnect', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const joined = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'gemini', channel: 'lab', sessionId: 'lp-1' }),
+    })
+    const geminiId = joined.body.data!.actor.id
+
+    const waitForPresence = async (expected: Actor['presence']) => {
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline) {
+        const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+        const found = snap.body.data?.actors.find((a) => a.id === geminiId)
+        if (found?.presence === expected) return found
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      const snap = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+      return snap.body.data?.actors.find((a) => a.id === geminiId)
+    }
+
+    // 1. Plain text long-poll wakes cleanly and transitions to `active` (NOT `dropped`)
+    const wakeReq = fetch(`${srv.baseUrl}/api/watch?actor=${geminiId}&debounce=0`)
+    assert.equal((await waitForPresence('listening'))?.presence, 'listening')
+
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'lab', as: 'alice', kind: 'human', body: 'Oi @gemini via long-poll!' }),
+    })
+
+    const wakeRes = await wakeReq
+    assert.equal(wakeRes.status, 200)
+    const wakeText = await wakeRes.text()
+    assert.match(wakeText, /\[woke:mention \| #lab/)
+    assert.match(wakeText, /Oi @gemini via long-poll!/)
+    assert.match(wakeText, /curl -sS "http:\/\/127\.0\.0\.1:\d+\/api\/watch\?actor=gemini-1"/)
+    assert.equal((await waitForPresence('active'))?.presence, 'active')
+
+    // 2. Unexpected client abort mid-watch marks actor as `dropped`
+    const controller = new AbortController()
+    const abortedReq = fetch(`${srv.baseUrl}/api/watch?actor=${geminiId}`, {
+      signal: controller.signal,
+    }).catch(() => null)
+    assert.equal((await waitForPresence('listening'))?.presence, 'listening')
+
+    controller.abort()
+    await abortedReq
+    assert.equal((await waitForPresence('dropped'))?.presence, 'dropped')
+
+    // 3. Reconnecting clears `dropped` -> `listening`, and UI disconnect ends cleanly (`active`, NOT `dropped`)
+    const reconnectReq = fetch(`${srv.baseUrl}/api/watch?actor=${geminiId}`)
+    assert.equal((await waitForPresence('listening'))?.presence, 'listening')
+
+    const disc = await api<{ disconnectedActorIds: string[] }>(srv.baseUrl, '/actors/disconnect', {
+      method: 'POST',
+      body: JSON.stringify({ actorId: geminiId }),
+    })
+    assert.deepEqual(disc.body.data?.disconnectedActorIds, [geminiId])
+
+    const discRes = await reconnectReq
+    assert.equal(discRes.status, 200)
+    const discText = await discRes.text()
+    assert.match(discText, /Disconnected by user from the UI/)
+    assert.equal((await waitForPresence('active'))?.presence, 'active')
+
+    // 4. Clean timeout also exits without marking `dropped`
+    const timeoutRes = await fetch(`${srv.baseUrl}/api/watch?actor=${geminiId}&timeout=1&format=json`)
+    assert.equal(timeoutRes.status, 200)
+    const timeoutJson = (await timeoutRes.json()) as { status: string; actorId: string }
+    assert.equal(timeoutJson.status, 'timeout')
+    assert.equal(timeoutJson.actorId, geminiId)
+    assert.equal((await waitForPresence('active'))?.presence, 'active')
   })
 })

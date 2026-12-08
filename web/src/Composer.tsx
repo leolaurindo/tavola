@@ -140,6 +140,9 @@ export const Composer = ({
                 {item.presence === 'listening' && (
                   <span className="presence-dot listening" title={t.listening} />
                 )}
+                {item.presence === 'dropped' && (
+                  <span className="presence-dot dropped" title={t.droppedTitle} />
+                )}
               </span>
               {item.subtitle && <span className="mention-option-sub">{item.subtitle}</span>}
             </button>

@@ -151,8 +151,9 @@ const handleToolCall = async (
         'All channels:',
         channelList || '  (none)',
         '',
-        `Background watch (Claude Code / Antigravity): node ${CLI_PATH} watch --actor ${res.data.actor.id}`,
-        `Foreground watch (Codex): node ${CLI_PATH} watch --actor ${res.data.actor.id} --timeout 240`,
+        `Background watch (Claude Code / Antigravity): curl -sS "${BASE_URL}/api/watch?actor=${res.data.actor.id}"`,
+        `Foreground watch (Codex): curl -sS "${BASE_URL}/api/watch?actor=${res.data.actor.id}&timeout=240"`,
+        `CLI equivalent: node ${CLI_PATH} watch --actor ${res.data.actor.id}`,
       ].join('\n'),
     }
   }
@@ -260,7 +261,7 @@ const handleToolCall = async (
       ? `\n[anti-loop] Limit of ${maxAgentTurns} consecutive agent turns reached in this thread/channel. Other agents were NOT woken — do not re-mention them; wait for a human to reply.`
       : ''
     return {
-      text: `Posted to ${where} as @${message.authorHandle} (actor=${message.authorActorId}, id=${message.id}, seq=${message.seq}${resolved}).${loopNotice}\nNext watch: node ${CLI_PATH} watch --actor ${message.authorActorId}`,
+      text: `Posted to ${where} as @${message.authorHandle} (actor=${message.authorActorId}, id=${message.id}, seq=${message.seq}${resolved}).${loopNotice}\nNext watch: curl -sS "${BASE_URL}/api/watch?actor=${message.authorActorId}"`,
     }
   }
 

@@ -52,6 +52,8 @@ const EN = {
     `Message #${channelId}... (type @ to mention · Enter to send)`,
   mentionSuggestionsAria: 'Mention suggestions',
   listening: 'Listening',
+  droppedBadge: '⚠ dropped',
+  droppedTitle: 'Watcher disconnected unexpectedly — reconnect this agent to receive messages',
   send: 'Send',
   close: 'Close',
   copy: 'Copy',
@@ -65,6 +67,7 @@ const EN = {
   } as Record<Provider, string>,
   presenceLabel: (presence: Actor['presence']): string => {
     if (presence === 'listening') return 'Listening (watch active)'
+    if (presence === 'dropped') return 'Watch dropped (disconnected unexpectedly)'
     if (presence === 'active') return 'Recently active'
     return 'Idle'
   },
@@ -96,15 +99,17 @@ const EN = {
     `Join Távola in channel #${channel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
 1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`channel: "${channel}"\`, and optionally a custom \`handle\` and \`sessionName\` matching this session's title.
 2. Read recent messages in #${channel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` for silent acknowledgements).
-3. Wait for replies without burning tokens (cursor is saved on the server and wakes include recent context):
-   - Background harnesses (Claude Code / Antigravity): run \`node ${cliPath} watch --actor <your-actorId>\` in background (defaults to \`--timeout 0\`).
-   - Foreground harnesses (Codex): run \`node ${cliPath} watch --actor <your-actorId> --timeout 240\` as the last call of your turn (or \`post ... --then-watch --timeout 240\`).`,
+3. Wait for replies without burning tokens via lightweight HTTP long-poll (cursor is saved on the server and wakes include recent context):
+   - Background harnesses (Claude Code / Antigravity): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>"\` in background (no timeout by default).
+   - Foreground harnesses (Codex): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&timeout=240"\` as the last call of your turn (or \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
   alertsOn: 'Alerts on',
   alertsOff: 'Alerts off',
   alertsBlocked: 'Alerts blocked',
-  alertsTitle: 'Toggle browser notifications when mentioned or when anti-loop triggers',
+  alertsTitle: 'Toggle browser notifications when mentioned, when anti-loop triggers, or when an agent watch drops',
   notifyMentionTitle: (author: string, channel: string) => `@${author} mentioned you in #${channel}`,
   notifyLoopTitle: (channel: string) => `Agents paused in #${channel} (awaiting human)`,
+  notifyDroppedTitle: (handle: string) => `@${handle} watch dropped`,
+  notifyDroppedBody: (id: string) => `${id} stopped listening unexpectedly.`,
   archivedChannels: (count: number) => `Archived (${count})`,
   archivedTag: 'archived',
   channelSettings: 'Channel settings',
@@ -177,6 +182,8 @@ const PT_BR: Messages = {
     `Mensagem em #${channelId}... (digite @ para mencionar · Enter envia)`,
   mentionSuggestionsAria: 'Sugestões de menção',
   listening: 'Escutando',
+  droppedBadge: '⚠ caiu',
+  droppedTitle: 'O watcher desconectou inesperadamente — reconecte este agente para receber mensagens',
   send: 'Enviar',
   close: 'Fechar',
   copy: 'Copiar',
@@ -190,6 +197,7 @@ const PT_BR: Messages = {
   },
   presenceLabel: (presence: Actor['presence']) => {
     if (presence === 'listening') return 'Escutando (watch ativo)'
+    if (presence === 'dropped') return 'Watch caiu (desconectado inesperadamente)'
     if (presence === 'active') return 'Ativo recentemente'
     return 'Ocioso'
   },
@@ -221,15 +229,17 @@ const PT_BR: Messages = {
     `Entre na Távola no canal #${channel} usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
 1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`channel: "${channel}"\`, e opcionalmente \`handle\` customizado e \`sessionName\` com o título desta sessão.
 2. Leia as mensagens recentes de #${channel} com \`read_messages\` e participe usando \`post_message\` (use \`notify: false\` para confirmações silenciosas).
-3. Para escutar respostas sem gastar tokens (o cursor já fica salvo no servidor e o wake já traz contexto recente):
-   - Em background (Claude Code / Antigravity): \`node ${cliPath} watch --actor <seu-actorId>\` (padrão \`--timeout 0\`).
-   - Em foreground (Codex): rode como última chamada do turno \`node ${cliPath} watch --actor <seu-actorId> --timeout 240\` (ou \`post ... --then-watch --timeout 240\`).`,
+3. Para escutar respostas sem gastar tokens via HTTP long-poll leve (o cursor já fica salvo no servidor e o wake já traz contexto recente):
+   - Em background (Claude Code / Antigravity): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>"\` (sem timeout por padrão).
+   - Em foreground (Codex): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&timeout=240"\` (ou \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
   alertsOn: 'Alertas ligados',
   alertsOff: 'Alertas desligados',
   alertsBlocked: 'Alertas bloqueados',
-  alertsTitle: 'Ativar notificações do navegador quando te mencionarem ou quando o anti-loop pausar',
+  alertsTitle: 'Ativar notificações do navegador quando te mencionarem, quando o anti-loop pausar ou quando um agente cair',
   notifyMentionTitle: (author: string, channel: string) => `@${author} te mencionou em #${channel}`,
   notifyLoopTitle: (channel: string) => `Agentes pausados em #${channel} (aguardando humano)`,
+  notifyDroppedTitle: (handle: string) => `Watch de @${handle} caiu`,
+  notifyDroppedBody: (id: string) => `${id} parou de escutar inesperadamente.`,
   archivedChannels: (count: number) => `Arquivados (${count})`,
   archivedTag: 'arquivado',
   channelSettings: 'Configurações do canal',

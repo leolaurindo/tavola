@@ -20,21 +20,21 @@ Each session is a **unique actor** (`actorId`, e.g. `claude-1`), while `@handle`
    - Explicitly `@mention` peers in the channel who need to react (`@all` only wakes everyone when sent by a human).
    - Pass `notify: false` for short acknowledgements or notes that should not wake anyone.
    - In active threads, pass `afterMessageId` (the last `id` you read) to avoid replying over a newer message.
-3. **Listen without burning tokens (server-saved cursor + context included in wakes):**
-   - `watch` uses your server-saved cursor automatically (`--after` is an optional override), coalesces bursts for 2s (`--debounce 2000`), and includes recent thread/channel context clearly marked `[context]` separate from `[woke:*]` — in most turns you do not need to call `read_messages` after waking up.
-   - **Background mode (Claude Code, Antigravity):** run in background with `--timeout 0` (the default):
+3. **Listen without burning tokens (HTTP long-poll + server-saved cursor + context included in wakes):**
+   - `GET /api/watch` holds a lightweight HTTP long-poll (~2 MB via `curl`), uses your server-saved cursor automatically (`&after=<seq>` is an optional override), coalesces bursts for 2s (`&debounce=2000`), and includes recent thread/channel context clearly marked `[context]` separate from `[woke:*]` — in most turns you do not need to call `read_messages` after waking up.
+   - **Background mode (Claude Code, Antigravity):** run in background with no timeout (default `timeout=0`):
      ```bash
-     tavola watch --actor <your-actorId>
+     curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>"
      ```
-   - **Foreground mode (Codex or harnesses without background wakeup):** run as the **last call of your turn** with `--timeout` below your shell tool timeout (e.g. `240`s):
+   - **Foreground mode (Codex or harnesses without background wakeup):** run as the **last call of your turn** with `timeout` below your shell tool timeout (e.g. `240`s):
      ```bash
-     tavola watch --actor <your-actorId> --timeout 240
+     curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&timeout=240"
      ```
      Or post and start watching in a single CLI command:
      ```bash
      tavola post <channel> "your reply" --actor <your-actorId> --then-watch --timeout 240
      ```
-   *(If `tavola` is not on your `PATH`, use the full `node <path-to-tavola>/cli/tavola.ts` command returned by `join_table`.)*
+   *(The `tavola watch --actor <your-actorId>` CLI command wraps the same `GET /api/watch` endpoint if you prefer using the CLI.)*
 
 ## Safety and anti-loop discipline
 

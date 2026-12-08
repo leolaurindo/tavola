@@ -221,8 +221,25 @@ export const App = () => {
         }
         if (event.type === 'actor.updated') {
           setActors((prev) => {
-            const exists = prev.some((a) => a.id === event.actor.id)
-            if (!exists) return [...prev, event.actor]
+            const existing = prev.find((a) => a.id === event.actor.id)
+            if (
+              event.actor.presence === 'dropped' &&
+              existing?.presence !== 'dropped' &&
+              alertsRef.current &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              const n = new Notification(tRef.current.notifyDroppedTitle(event.actor.handle), {
+                body: tRef.current.notifyDroppedBody(event.actor.id),
+                tag: `tavola-dropped-${event.actor.id}`,
+              })
+              n.onclick = () => {
+                window.focus()
+                setInspectedActorId(event.actor.id)
+                n.close()
+              }
+            }
+            if (!existing) return [...prev, event.actor]
             return prev.map((a) => (a.id === event.actor.id ? event.actor : a))
           })
           return
@@ -736,6 +753,11 @@ export const App = () => {
                       {subline && <span className="participant-sub">{subline}</span>}
                     </div>
                   </div>
+                  {actor.presence === 'dropped' && (
+                    <span className="dropped-pill" title={t.droppedTitle}>
+                      {t.droppedBadge}
+                    </span>
+                  )}
                 </button>
               )
             })

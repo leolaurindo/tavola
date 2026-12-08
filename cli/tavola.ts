@@ -1,17 +1,10 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path'
-import {
-  formatWatchNotice,
-  isDmChannelId,
-  normalizeHandle,
-  parseDmActorIds,
-  shouldWake,
-} from '../shared/protocol.ts'
-import type { Actor, BoardEvent, BoardSnapshot, Channel, Message } from '../shared/types.ts'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { isDmChannelId, normalizeHandle } from '../shared/protocol.ts'
+import type { Actor, BoardSnapshot, Channel, Message } from '../shared/types.ts'
 
 const BASE_URL = (process.env.TAVOLA_URL ?? `http://127.0.0.1:${process.env.TAVOLA_PORT ?? '4788'}`).replace(/\/$/, '')
-const CLI_PATH = resolve(import.meta.dirname, 'tavola.ts')
-const MAX_CONTEXT_MESSAGES = 8
 
 type Flags = Record<string, string | boolean>
 
@@ -57,89 +50,10 @@ const api = async <T>(path: string, init?: RequestInit): Promise<T> => {
   return payload.data as T
 }
 
-const channelMeta = (channelId: string, channels: Map<string, Channel>): Pick<Channel, 'id' | 'kind' | 'dmActorIds'> => {
-  const found = channels.get(channelId)
-  if (found) return found
-  if (isDmChannelId(channelId)) {
-    return { id: channelId, kind: 'dm', dmActorIds: parseDmActorIds(channelId) }
-  }
-  return { id: channelId, kind: 'channel', dmActorIds: [] }
-}
-
 /**
- * Fetches recent preceding thread/channel context for the waking messages so the agent
- * usually does not need an extra `read_messages` round-trip after waking up.
- */
-const fetchWakeContext = async (
-  waking: readonly { message: Message; reason: string }[],
-  ambient: readonly Message[],
-): Promise<Message[]> => {
-  const wakingIds = new Set(waking.map((w) => w.message.id))
-  const byId = new Map<string, Message>()
-
-  for (const m of ambient) {
-    if (!wakingIds.has(m.id)) byId.set(m.id, m)
-  }
-
-  // Gather unique thread or channel scopes from waking messages.
-  const fetchedThreads = new Set<string>()
-  const fetchedChannels = new Set<string>()
-
-  for (const { message } of waking) {
-    if (message.threadId) {
-      const key = `${message.channelId}:${message.threadId}`
-      if (fetchedThreads.has(key)) continue
-      fetchedThreads.add(key)
-      try {
-        const res = await api<{ messages: Message[] }>(
-          `/messages?channel=${encodeURIComponent(message.channelId)}&thread=${encodeURIComponent(message.threadId)}&limit=10`,
-        )
-        const nonWaking = res.messages.filter((m) => !wakingIds.has(m.id))
-        // Keep root + up to 5 most recent replies for concise thread context.
-        const root = nonWaking.find((m) => m.id === message.threadId)
-        const recent = nonWaking.slice(-5)
-        if (root) byId.set(root.id, root)
-        for (const m of recent) byId.set(m.id, m)
-      } catch {
-        // Context enrichment is best-effort; never fail a wake because of it.
-      }
-    } else if (!fetchedChannels.has(message.channelId)) {
-      fetchedChannels.add(message.channelId)
-      try {
-        const res = await api<{ messages: Message[] }>(
-          `/messages?channel=${encodeURIComponent(message.channelId)}&before=${message.seq}&limit=5`,
-        )
-        for (const m of res.messages) {
-          if (!wakingIds.has(m.id)) byId.set(m.id, m)
-        }
-      } catch {
-        // Best-effort context fetch.
-      }
-    }
-  }
-
-  return [...byId.values()]
-    .sort((a, b) => a.seq - b.seq)
-    .slice(-MAX_CONTEXT_MESSAGES)
-}
-
-const persistCursor = async (actorId: string, cursor: number) => {
-  try {
-    await api('/actors/cursor', {
-      method: 'POST',
-      body: JSON.stringify({ actorId, cursor }),
-    })
-  } catch {
-    // Cursor persistence is best-effort if daemon is shutting down.
-  }
-}
-
-/**
- * Watches the Távola SSE stream for a specific `actorId` until a waking message arrives.
- * - Defaults to `--timeout 0` (no timeout, ideal for background tasks; SSE 25s pings keep it alive).
- * - Uses the actor's server-saved cursor when `--after` is omitted (`--after` overrides it).
- * - Debounces message bursts (`--debounce 2000`, `0` to disable) into a single wake.
- * - Includes recent thread/channel context clearly marked `[context]` vs `[woke:*]`.
+ * Thin HTTP long-poll client over `GET /api/watch`.
+ * Uses `node:http` directly with `timeout: 0` so `--timeout 0` waits indefinitely without
+ * hitting `fetch`/undici's 5-minute headersTimeout.
  */
 const runWatch = async (flags: Flags, explicitAfter?: number) => {
   const rawActor = strFlag(flags, 'actor') ?? strFlag(flags, 'as') ?? process.env.TAVOLA_ACTOR
@@ -148,251 +62,72 @@ const runWatch = async (flags: Flags, explicitAfter?: number) => {
     throw new Error('`watch` requires --actor <actorId> (run `tavola join` or MCP `join_table` first).')
   }
 
+  const params = new URLSearchParams({ actor: actorId })
   const channelFilter = strFlag(flags, 'channel')
   const watchAll = boolFlag(flags, 'all')
   const asJson = boolFlag(flags, 'json')
   const noContext = boolFlag(flags, 'no-context')
   const afterRaw = strFlag(flags, 'after')
-  const timeoutSec = Number.parseInt(strFlag(flags, 'timeout') ?? '0', 10)
-  const debounceMs = Math.max(0, Number.parseInt(strFlag(flags, 'debounce') ?? '2000', 10) || 0)
-  const maxDebounceMs = debounceMs > 0 ? Math.max(debounceMs * 2, 4000) : 0
+  const timeoutRaw = strFlag(flags, 'timeout')
+  const debounceRaw = strFlag(flags, 'debounce')
 
-  const controller = new AbortController()
-  let timedOut = false
-  const timer =
-    Number.isFinite(timeoutSec) && timeoutSec > 0
-      ? setTimeout(() => {
-          timedOut = true
-          controller.abort()
-        }, timeoutSec * 1000)
-      : null
-  timer?.unref()
+  if (channelFilter) params.set('channel', channelFilter)
+  if (watchAll) params.set('all', '1')
+  if (asJson) params.set('format', 'json')
+  if (noContext) params.set('noContext', '1')
+  if (explicitAfter !== undefined) {
+    params.set('after', String(explicitAfter))
+  } else if (afterRaw !== undefined) {
+    params.set('after', afterRaw)
+  }
+  if (timeoutRaw !== undefined) params.set('timeout', timeoutRaw)
+  if (debounceRaw !== undefined) params.set('debounce', debounceRaw)
 
-  const sseParams = new URLSearchParams({ actor: actorId })
-  if (channelFilter) sseParams.set('channel', channelFilter)
+  const target = new URL(`${BASE_URL}/api/watch?${params.toString()}`)
+  const requestFn = target.protocol === 'https:' ? httpsRequest : httpRequest
 
-  // Open SSE BEFORE reading backlog so live presence turns `listening` immediately and no event is missed.
-  const sseRes = await fetch(`${BASE_URL}/api/events?${sseParams.toString()}`, {
-    headers: { accept: 'text/event-stream' },
-    signal: controller.signal,
+  const { status, body } = await new Promise<{ status: number; body: string }>((resolveReq, rejectReq) => {
+    const req = requestFn(
+      target,
+      { method: 'GET', timeout: 0 },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+        })
+        res.on('end', () => {
+          resolveReq({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          })
+        })
+        res.on('error', rejectReq)
+      },
+    )
+    req.setTimeout(0)
+    req.on('error', rejectReq)
+    req.end()
   })
-  if (!sseRes.ok || !sseRes.body) {
-    throw new Error(`Failed to open SSE stream (HTTP ${sseRes.status})`)
-  }
 
-  const snap = await api<BoardSnapshot>('/snapshot')
-  const channels = new Map(snap.channels.map((c) => [c.id, c]))
-  let selfActor = snap.actors.find((a) => a.id === actorId) ?? null
-  if (!selfActor) {
-    controller.abort()
-    throw new Error(`Actor "${actorId}" is not registered. Call join_table or \`tavola join\` first.`)
-  }
-
-  let memberChannelIds = new Set(selfActor.channels.map((m) => m.channelId))
-  let cursor =
-    explicitAfter !== undefined
-      ? explicitAfter
-      : afterRaw !== undefined
-        ? Number.parseInt(afterRaw, 10)
-        : selfActor.lastCursor
-  if (!Number.isFinite(cursor) || cursor < 0) cursor = selfActor.lastCursor
-
-  const emitAndExit = async (
-    waking: { message: Message; reason: string }[],
-    ambient: Message[],
-    nextCursor: number,
-  ) => {
-    if (timer) clearTimeout(timer)
-    controller.abort()
-    const context = noContext ? [] : await fetchWakeContext(waking, ambient)
-    await persistCursor(actorId, nextCursor)
-    const handle = selfActor?.handle ?? actorId
-    if (asJson) {
-      process.stdout.write(
-        `${JSON.stringify(
-          { status: 'woke', actorId, handle, nextCursor, ambientCount: ambient.length, context, waking },
-          null,
-          2,
-        )}\n`,
-      )
-    } else {
-      process.stdout.write(
-        `${formatWatchNotice({
-          actorId,
-          handle,
-          waking,
-          context,
-          ambientCount: ambient.length,
-          nextCursor,
-          channelFilter,
-          watchAll,
-          cliCommand: `node ${CLI_PATH}`,
-        })}\n`,
-      )
+  if (status < 200 || status >= 300) {
+    try {
+      const parsed = JSON.parse(body) as { error?: string; code?: string }
+      const code = parsed.code ? ` (${parsed.code})` : ''
+      throw new Error(`${parsed.error ?? `HTTP ${status}`}${code}`)
+    } catch (err) {
+      if (err instanceof Error && err.message && !err.message.includes('JSON')) throw err
+      throw new Error(body.trim() || `Watch failed with HTTP ${status}`)
     }
   }
 
-  // 1. Check backlog from cursor (server-saved or explicit `--after`).
-  const backlog = await api<{ messages: Message[]; latestSeq: number }>(
-    `/messages?after=${cursor}&limit=200`,
-  )
-  const backlogWaking: { message: Message; reason: string }[] = []
-  const backlogAmbient: Message[] = []
-  for (const msg of backlog.messages) {
-    cursor = Math.max(cursor, msg.seq)
-    const meta = channelMeta(msg.channelId, channels)
-    const decision = shouldWake(msg, meta, actorId, { channelFilter, watchAll, memberChannelIds })
-    if (decision.wake && decision.reason) {
-      backlogWaking.push({ message: msg, reason: decision.reason })
-    } else if (msg.authorActorId !== actorId && memberChannelIds.has(msg.channelId)) {
-      backlogAmbient.push(msg)
+  if (asJson) {
+    try {
+      process.stdout.write(`${JSON.stringify(JSON.parse(body), null, 2)}\n`)
+    } catch {
+      process.stdout.write(body.endsWith('\n') ? body : `${body}\n`)
     }
-  }
-  if (backlogWaking.length > 0) {
-    await emitAndExit(backlogWaking, backlogAmbient, cursor)
-    return
-  }
-
-  // 2. Stream live events with optional burst debounce after the first waking message.
-  const reader = sseRes.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const pendingWaking: { message: Message; reason: string }[] = []
-  const pendingAmbient: Message[] = [...backlogAmbient]
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null
-  let maxDebounceTimer: ReturnType<typeof setTimeout> | null = null
-  let debounceFinished = false
-  let disconnectedReason: string | null = null
-
-  const finishDebounce = () => {
-    debounceFinished = true
-    if (debounceTimer) clearTimeout(debounceTimer)
-    if (maxDebounceTimer) clearTimeout(maxDebounceTimer)
-    debounceTimer = null
-    maxDebounceTimer = null
-    controller.abort()
-  }
-
-  const scheduleDebounce = () => {
-    if (debounceMs <= 0) {
-      finishDebounce()
-      return
-    }
-    if (debounceTimer) clearTimeout(debounceTimer)
-    debounceTimer = setTimeout(finishDebounce, debounceMs)
-    if (!maxDebounceTimer) {
-      maxDebounceTimer = setTimeout(finishDebounce, maxDebounceMs)
-    }
-  }
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-
-      let sepIndex = buffer.indexOf('\n\n')
-      while (sepIndex !== -1) {
-        const frame = buffer.slice(0, sepIndex)
-        buffer = buffer.slice(sepIndex + 2)
-        sepIndex = buffer.indexOf('\n\n')
-
-        const dataLines = frame
-          .split('\n')
-          .filter((l) => l.startsWith('data:'))
-          .map((l) => l.slice(5).trim())
-        if (dataLines.length === 0) continue
-
-        let event: BoardEvent
-        try {
-          event = JSON.parse(dataLines.join('\n')) as BoardEvent
-        } catch {
-          continue
-        }
-
-        if (event.type === 'channel.created' || event.type === 'channel.updated') {
-          channels.set(event.channel.id, event.channel)
-          continue
-        }
-
-        if (event.type === 'channel.deleted') {
-          channels.delete(event.channelId)
-          memberChannelIds.delete(event.channelId)
-          continue
-        }
-
-        if (event.type === 'actor.disconnected' && event.actorId === actorId) {
-          disconnectedReason = event.reason
-          controller.abort()
-          break
-        }
-
-        if (event.type === 'actor.updated' && event.actor.id === actorId) {
-          selfActor = event.actor
-          memberChannelIds = new Set(event.actor.channels.map((m) => m.channelId))
-          continue
-        }
-
-        if (event.type === 'message.posted') {
-          const msg = event.message
-          if (msg.seq <= cursor) continue
-          cursor = msg.seq
-          const meta = channelMeta(msg.channelId, channels)
-          const decision = shouldWake(msg, meta, actorId, { channelFilter, watchAll, memberChannelIds })
-          if (decision.wake && decision.reason) {
-            pendingWaking.push({ message: msg, reason: decision.reason })
-            scheduleDebounce()
-            if (debounceFinished) break
-          } else if (msg.authorActorId !== actorId && memberChannelIds.has(msg.channelId)) {
-            pendingAmbient.push(msg)
-            if (pendingWaking.length > 0) scheduleDebounce()
-          }
-        }
-      }
-      if (debounceFinished || disconnectedReason !== null) break
-    }
-  } catch (error) {
-    if (!debounceFinished && !timedOut && disconnectedReason === null) {
-      throw error
-    }
-  } finally {
-    if (debounceTimer) clearTimeout(debounceTimer)
-    if (maxDebounceTimer) clearTimeout(maxDebounceTimer)
-  }
-
-  if (disconnectedReason !== null) {
-    if (timer) clearTimeout(timer)
-    if (asJson) {
-      process.stdout.write(
-        `${JSON.stringify({ status: 'disconnected', actorId, reason: disconnectedReason, nextCursor: cursor })}\n`,
-      )
-    } else {
-      process.stdout.write(
-        [
-          `[tavola] Disconnected by user from the UI (actor=${actorId}, reason=${disconnectedReason}).`,
-          'Do NOT restart `tavola watch` and do NOT post a reply unless the user explicitly asks you to rejoin.',
-        ].join('\n') + '\n',
-      )
-    }
-    return
-  }
-
-  if (pendingWaking.length > 0) {
-    await emitAndExit(pendingWaking, pendingAmbient, cursor)
-    return
-  }
-
-  if (timedOut) {
-    await persistCursor(actorId, cursor)
-    if (asJson) {
-      process.stdout.write(
-        `${JSON.stringify({ status: 'timeout', actorId, nextCursor: cursor, ambientCount: pendingAmbient.length })}\n`,
-      )
-    } else {
-      process.stdout.write(
-        `[tavola] Watch timed out after ${timeoutSec}s with no waking messages (actor=${actorId}, cursor=${cursor}).\n`,
-      )
-    }
+  } else {
+    process.stdout.write(body.endsWith('\n') ? body : `${body}\n`)
   }
 }
 

@@ -61,6 +61,10 @@ const server = createServer(async (req, res) => {
   }
 })
 
+// Disable total request timeout so long-poll (`GET /api/watch`) and SSE (`GET /api/events`) stay open indefinitely.
+server.requestTimeout = 0
+server.headersTimeout = 60_000
+
 server.listen(port, host, () => {
   process.stdout.write(`Távola listening at http://${host}:${port} (db: ${dbPath})\n`)
 })
@@ -70,6 +74,7 @@ const shutdown = () => {
     tavola.close()
     process.exit(0)
   })
+  server.closeAllConnections()
 }
 
 process.on('SIGINT', shutdown)

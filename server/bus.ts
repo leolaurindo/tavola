@@ -16,6 +16,8 @@ export const createBus = () => {
   const subscribers = new Set<EventSubscriber>()
   // Maps actorId -> Map<listenerId, ListenerHandle>
   const listeners = new Map<string, Map<number, ListenerHandle>>()
+  // Actors whose watcher closed unexpectedly (socket dropped before wake/timeout/user-disconnect).
+  const droppedActors = new Set<string>()
   let nextListenerId = 0
 
   const publish = (event: BoardEvent) => {
@@ -31,11 +33,15 @@ export const createBus = () => {
     }
   }
 
+  const clearDropped = (actorId: string) => {
+    droppedActors.delete(actorId)
+  }
+
   const registerListener = (
     actorId: string,
     channelScope: string,
     disconnect: (reason: string) => void = () => {},
-  ): (() => void) => {
+  ): ((opts?: { unexpected?: boolean }) => void) => {
     const id = (nextListenerId += 1)
     let byActor = listeners.get(actorId)
     if (!byActor) {
@@ -43,16 +49,25 @@ export const createBus = () => {
       listeners.set(actorId, byActor)
     }
     byActor.set(id, { channelScope, disconnect })
+    droppedActors.delete(actorId)
 
-    return () => {
+    return (opts?: { unexpected?: boolean }) => {
       const current = listeners.get(actorId)
       if (!current) return
-      current.delete(id)
-      if (current.size === 0) listeners.delete(actorId)
+      const existed = current.delete(id)
+      if (current.size === 0) {
+        listeners.delete(actorId)
+        if (existed && opts?.unexpected) {
+          droppedActors.add(actorId)
+        } else if (existed) {
+          droppedActors.delete(actorId)
+        }
+      }
     }
   }
 
   const disconnectActor = (actorId: string, reason: string): boolean => {
+    droppedActors.delete(actorId)
     const byActor = listeners.get(actorId)
     if (!byActor || byActor.size === 0) return false
     const handles = [...byActor.values()]
@@ -86,9 +101,11 @@ export const createBus = () => {
     const presence: PresenceState =
       scopes.length > 0
         ? 'listening'
-        : now - actor.lastSeenAt <= ACTIVE_WINDOW_MS
-          ? 'active'
-          : 'idle'
+        : droppedActors.has(actor.id)
+          ? 'dropped'
+          : now - actor.lastSeenAt <= ACTIVE_WINDOW_MS
+            ? 'active'
+            : 'idle'
     return {
       ...actor,
       presence,
@@ -99,6 +116,7 @@ export const createBus = () => {
   return {
     publish,
     subscribe,
+    clearDropped,
     registerListener,
     disconnectActor,
     disconnectActors,

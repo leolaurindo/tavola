@@ -1,12 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { userInfo } from 'node:os'
 import { resolve } from 'node:path'
-import { normalizeHandle, parseProvider } from '../shared/protocol.ts'
-import type { BoardEvent, ParticipantKind, Provider } from '../shared/types.ts'
+import {
+  formatWatchNotice,
+  isDmChannelId,
+  normalizeHandle,
+  parseDmActorIds,
+  parseProvider,
+  shouldWake,
+} from '../shared/protocol.ts'
+import type { BoardEvent, Channel, Message, ParticipantKind, Provider } from '../shared/types.ts'
 import { createBus } from './bus.ts'
 import { openStore } from './db.ts'
 
 const MAX_BODY_BYTES = 256 * 1024
+const MAX_WATCH_CONTEXT_MESSAGES = 8
 const MCP_PATH = resolve(import.meta.dirname, '..', 'mcp', 'server.ts')
 const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
 
@@ -45,6 +53,7 @@ const readJsonBody = async (
 }
 
 const sendJson = (res: ServerResponse, status: number, payload: unknown) => {
+  if (res.writableEnded) return
   const body = JSON.stringify(payload)
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -53,12 +62,27 @@ const sendJson = (res: ServerResponse, status: number, payload: unknown) => {
   res.end(body)
 }
 
+const sendText = (res: ServerResponse, status: number, text: string) => {
+  if (res.writableEnded) return
+  res.writeHead(status, {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  res.end(text)
+}
+
 const optionalString = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
 const optionalInt = (raw: string | null): number | undefined => {
   if (raw === null || raw === '') return undefined
   const num = Number.parseInt(raw, 10)
   return Number.isFinite(num) && num >= 0 ? num : undefined
+}
+
+const optionalBool = (raw: string | null): boolean => {
+  if (!raw) return false
+  const v = raw.toLowerCase()
+  return v === '1' || v === 'true' || v === 'yes'
 }
 
 export type TavolaOptions = {
@@ -83,6 +107,66 @@ export const createTavola = (options: TavolaOptions) => {
     actors: store.listActors().map((a) => bus.withPresence(a, now())),
     latestSeq: store.latestSeq(),
   })
+
+  const channelMeta = (channelId: string): Pick<Channel, 'id' | 'kind' | 'dmActorIds'> => {
+    const found = store.getChannel(channelId)
+    if (found) return found
+    if (isDmChannelId(channelId)) {
+      return { id: channelId, kind: 'dm', dmActorIds: parseDmActorIds(channelId) }
+    }
+    return { id: channelId, kind: 'channel', dmActorIds: [] }
+  }
+
+  /**
+   * Gathers recent preceding thread/channel context directly from SQLite so wake responses
+   * include enough context for most turns without an extra `read_messages` round-trip.
+   */
+  const collectWakeContext = (
+    waking: readonly { message: Message; reason: string }[],
+    ambient: readonly Message[],
+  ): Message[] => {
+    const wakingIds = new Set(waking.map((w) => w.message.id))
+    const byId = new Map<string, Message>()
+
+    for (const m of ambient) {
+      if (!wakingIds.has(m.id)) byId.set(m.id, m)
+    }
+
+    const fetchedThreads = new Set<string>()
+    const fetchedChannels = new Set<string>()
+
+    for (const { message } of waking) {
+      if (message.threadId) {
+        const key = `${message.channelId}:${message.threadId}`
+        if (fetchedThreads.has(key)) continue
+        fetchedThreads.add(key)
+        const res = store.readMessages({
+          channelId: message.channelId,
+          threadId: message.threadId,
+          limit: 10,
+        })
+        const nonWaking = res.messages.filter((m) => !wakingIds.has(m.id))
+        const root = nonWaking.find((m) => m.id === message.threadId)
+        const recent = nonWaking.slice(-5)
+        if (root) byId.set(root.id, root)
+        for (const m of recent) byId.set(m.id, m)
+      } else if (!fetchedChannels.has(message.channelId)) {
+        fetchedChannels.add(message.channelId)
+        const res = store.readMessages({
+          channelId: message.channelId,
+          beforeSeq: message.seq,
+          limit: 5,
+        })
+        for (const m of res.messages) {
+          if (!wakingIds.has(m.id)) byId.set(m.id, m)
+        }
+      }
+    }
+
+    return [...byId.values()]
+      .sort((a, b) => a.seq - b.seq)
+      .slice(-MAX_WATCH_CONTEXT_MESSAGES)
+  }
 
   const handleRequest = async (
     req: IncomingMessage,
@@ -238,6 +322,7 @@ export const createTavola = (options: TavolaOptions) => {
         return true
       }
       const { actor: storedActor, channel, channelCreated, channelHandle, handleAdjusted } = result.data
+      bus.clearDropped(storedActor.id)
       const actor = bus.withPresence(storedActor, now())
       if (channelCreated) {
         bus.publish({ type: 'channel.created', channel })
@@ -275,6 +360,7 @@ export const createTavola = (options: TavolaOptions) => {
         sendJson(res, 404, { ok: false, status: 404, error: `Actor ${actorId} not found.` })
         return true
       }
+      bus.clearDropped(updated.id)
       const actor = bus.withPresence(updated, now())
       bus.publish({ type: 'actor.updated', actor })
       sendJson(res, 200, { ok: true, data: { actor } })
@@ -360,6 +446,7 @@ export const createTavola = (options: TavolaOptions) => {
         sendJson(res, 404, { ok: false, status: 404, error: `Actor ${actorId} not found.` })
         return true
       }
+      bus.clearDropped(updated.id)
       const actor = bus.withPresence(updated, now())
       bus.publish({ type: 'actor.updated', actor })
       sendJson(res, 200, { ok: true, data: { actor } })
@@ -426,6 +513,7 @@ export const createTavola = (options: TavolaOptions) => {
       if (channelCreated) {
         bus.publish({ type: 'channel.created', channel })
       }
+      bus.clearDropped(storedAuthor.id)
       bus.publish({ type: 'actor.updated', actor: bus.withPresence(storedAuthor, now()) })
       bus.publish({ type: 'message.posted', message })
       sendJson(res, 201, {
@@ -435,7 +523,274 @@ export const createTavola = (options: TavolaOptions) => {
       return true
     }
 
+    if (method === 'GET' && path === '/watch') {
+      const rawActor = url.searchParams.get('actor')
+      const actorId = rawActor ? normalizeHandle(rawActor) : null
+      if (!actorId) {
+        sendJson(res, 400, {
+          ok: false,
+          status: 400,
+          error: 'Query parameter `actor` is required (e.g. /api/watch?actor=claude-1).',
+        })
+        return true
+      }
+
+      let selfActor = store.getActor(actorId)
+      if (!selfActor) {
+        sendJson(res, 404, {
+          ok: false,
+          status: 404,
+          error: `Actor "${actorId}" is not registered. Call join_table or \`tavola join\` first.`,
+        })
+        return true
+      }
+
+      req.setTimeout(0)
+      res.setTimeout(0)
+
+      const channelFilter = url.searchParams.get('channel') || undefined
+      const watchAll = optionalBool(url.searchParams.get('all'))
+      const noContext = optionalBool(url.searchParams.get('noContext') ?? url.searchParams.get('no-context'))
+      const format = url.searchParams.get('format') === 'json' ? 'json' : 'text'
+      const afterParam = optionalInt(url.searchParams.get('after'))
+      const timeoutSec = optionalInt(url.searchParams.get('timeout')) ?? 0
+      const debounceParam = optionalInt(url.searchParams.get('debounce'))
+      const debounceMs = debounceParam !== undefined ? debounceParam : 2000
+      const maxDebounceMs = debounceMs > 0 ? Math.max(debounceMs * 2, 4000) : 0
+
+      const nextWatchParams = new URLSearchParams({ actor: actorId })
+      if (channelFilter) nextWatchParams.set('channel', channelFilter)
+      if (watchAll) nextWatchParams.set('all', '1')
+      if (timeoutSec > 0) nextWatchParams.set('timeout', String(timeoutSec))
+      const hostHeader = req.headers.host || `127.0.0.1:${process.env.TAVOLA_PORT ?? '4788'}`
+      const nextWatchCommand = `curl -sS "http://${hostHeader}${prefix}/watch?${nextWatchParams.toString()}"`
+
+      bus.clearDropped(actorId)
+      store.touchActor(actorId)
+
+      let memberChannelIds = new Set(selfActor.channels.map((m) => m.channelId))
+      let cursor = afterParam !== undefined ? afterParam : selfActor.lastCursor
+
+      const emitWake = (
+        waking: { message: Message; reason: string }[],
+        ambient: Message[],
+        nextCursor: number,
+      ) => {
+        store.advanceCursor(actorId, nextCursor)
+        const latestActor = store.getActor(actorId)
+        if (latestActor) {
+          bus.publish({ type: 'actor.updated', actor: bus.withPresence(latestActor, now()) })
+        }
+        const context = noContext ? [] : collectWakeContext(waking, ambient)
+        const handle = latestActor?.handle ?? selfActor?.handle ?? actorId
+        if (format === 'json') {
+          sendJson(res, 200, {
+            status: 'woke',
+            actorId,
+            handle,
+            nextCursor,
+            ambientCount: ambient.length,
+            context,
+            waking,
+          })
+        } else {
+          sendText(
+            res,
+            200,
+            `${formatWatchNotice({
+              actorId,
+              handle,
+              waking,
+              context,
+              ambientCount: ambient.length,
+              nextCursor,
+              channelFilter,
+              watchAll,
+              watchCommand: nextWatchCommand,
+            })}\n`,
+          )
+        }
+      }
+
+      // 1. Check backlog immediately from cursor (server-saved or explicit `after`).
+      const backlog = store.readMessages({ afterSeq: cursor, limit: 200 })
+      const backlogWaking: { message: Message; reason: string }[] = []
+      const backlogAmbient: Message[] = []
+      for (const msg of backlog.messages) {
+        cursor = Math.max(cursor, msg.seq)
+        const decision = shouldWake(msg, channelMeta(msg.channelId), actorId, {
+          channelFilter,
+          watchAll,
+          memberChannelIds,
+        })
+        if (decision.wake && decision.reason) {
+          backlogWaking.push({ message: msg, reason: decision.reason })
+        } else if (msg.authorActorId !== actorId && memberChannelIds.has(msg.channelId)) {
+          backlogAmbient.push(msg)
+        }
+      }
+      if (backlogWaking.length > 0) {
+        emitWake(backlogWaking, backlogAmbient, cursor)
+        return true
+      }
+
+      // 2. Hold request open (HTTP long-poll) until waking burst finishes, timeout fires, or user disconnects.
+      let settled = false
+      const pendingWaking: { message: Message; reason: string }[] = []
+      const pendingAmbient: Message[] = [...backlogAmbient]
+      let debounceTimer: ReturnType<typeof setTimeout> | null = null
+      let maxDebounceTimer: ReturnType<typeof setTimeout> | null = null
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+      let unsubscribe: (() => void) | null = null
+      let unregisterListener: ((opts?: { unexpected?: boolean }) => void) | null = null
+
+      const clearTimers = () => {
+        if (debounceTimer) clearTimeout(debounceTimer)
+        if (maxDebounceTimer) clearTimeout(maxDebounceTimer)
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        debounceTimer = null
+        maxDebounceTimer = null
+        timeoutTimer = null
+      }
+
+      const teardown = (unexpected: boolean) => {
+        clearTimers()
+        if (unsubscribe) {
+          unsubscribe()
+          unsubscribe = null
+        }
+        if (unregisterListener) {
+          const fn = unregisterListener
+          unregisterListener = null
+          fn({ unexpected })
+        }
+      }
+
+      const finishWake = () => {
+        if (settled) return
+        settled = true
+        teardown(false)
+        emitWake(pendingWaking, pendingAmbient, cursor)
+      }
+
+      const scheduleDebounce = () => {
+        if (debounceMs <= 0) {
+          finishWake()
+          return
+        }
+        if (debounceTimer) clearTimeout(debounceTimer)
+        debounceTimer = setTimeout(finishWake, debounceMs)
+        if (!maxDebounceTimer) {
+          maxDebounceTimer = setTimeout(finishWake, maxDebounceMs)
+        }
+      }
+
+      unregisterListener = bus.registerListener(actorId, channelFilter || '*', (reason) => {
+        if (settled) return
+        settled = true
+        clearTimers()
+        if (unsubscribe) {
+          unsubscribe()
+          unsubscribe = null
+        }
+        unregisterListener = null
+        if (format === 'json') {
+          sendJson(res, 200, { status: 'disconnected', actorId, reason, nextCursor: cursor })
+        } else {
+          sendText(
+            res,
+            200,
+            [
+              `[tavola] Disconnected by user from the UI (actor=${actorId}, reason=${reason}).`,
+              'Do NOT restart watch and do NOT post a reply unless the user explicitly asks you to rejoin.',
+            ].join('\n') + '\n',
+          )
+        }
+      })
+
+      const listeningActor = store.getActor(actorId)
+      if (listeningActor) {
+        bus.publish({ type: 'actor.updated', actor: bus.withPresence(listeningActor, now()) })
+      }
+
+      unsubscribe = bus.subscribe((event: BoardEvent) => {
+        if (settled) return
+        if (event.type === 'channel.deleted') {
+          memberChannelIds.delete(event.channelId)
+          return
+        }
+        if (event.type === 'actor.updated' && event.actor.id === actorId) {
+          selfActor = store.getActor(actorId)
+          memberChannelIds = new Set(event.actor.channels.map((m) => m.channelId))
+          return
+        }
+        if (event.type === 'message.posted') {
+          const msg = event.message
+          if (msg.seq <= cursor) return
+          cursor = msg.seq
+          const decision = shouldWake(msg, channelMeta(msg.channelId), actorId, {
+            channelFilter,
+            watchAll,
+            memberChannelIds,
+          })
+          if (decision.wake && decision.reason) {
+            pendingWaking.push({ message: msg, reason: decision.reason })
+            scheduleDebounce()
+          } else if (msg.authorActorId !== actorId && memberChannelIds.has(msg.channelId)) {
+            pendingAmbient.push(msg)
+            if (pendingWaking.length > 0) scheduleDebounce()
+          }
+        }
+      })
+
+      if (timeoutSec > 0) {
+        timeoutTimer = setTimeout(() => {
+          if (settled) return
+          if (pendingWaking.length > 0) {
+            finishWake()
+            return
+          }
+          settled = true
+          teardown(false)
+          store.advanceCursor(actorId, cursor)
+          const updated = store.getActor(actorId)
+          if (updated) {
+            bus.publish({ type: 'actor.updated', actor: bus.withPresence(updated, now()) })
+          }
+          if (format === 'json') {
+            sendJson(res, 200, {
+              status: 'timeout',
+              actorId,
+              nextCursor: cursor,
+              ambientCount: pendingAmbient.length,
+            })
+          } else {
+            sendText(
+              res,
+              200,
+              `[tavola] Watch timed out after ${timeoutSec}s with no waking messages (actor=${actorId}, cursor=${cursor}).\n`,
+            )
+          }
+        }, timeoutSec * 1000)
+        timeoutTimer.unref()
+      }
+
+      res.on('close', () => {
+        if (settled) return
+        settled = true
+        teardown(true)
+        const updated = store.getActor(actorId)
+        if (updated) {
+          bus.publish({ type: 'actor.updated', actor: bus.withPresence(updated, now()) })
+        }
+      })
+
+      return true
+    }
+
     if (method === 'GET' && path === '/events') {
+      req.setTimeout(0)
+      res.setTimeout(0)
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform',

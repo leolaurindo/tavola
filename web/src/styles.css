@@ -424,6 +424,27 @@ body,
   background: var(--active);
 }
 
+.presence-dot.dropped {
+  background: var(--dropped);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dropped) 28%, transparent);
+}
+
+.dropped-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  color: var(--dropped);
+  background: color-mix(in srgb, var(--dropped) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dropped) 35%, transparent);
+}
+
+.status-dropped {
+  color: var(--dropped);
+  font-weight: 600;
+}
+
 .provider-icon {
   display: inline-flex;
   align-items: center;
