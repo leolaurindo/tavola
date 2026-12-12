@@ -3,13 +3,21 @@ import type { Messages } from './i18n.ts'
 
 type ConnectModalProps = {
   channelId: string
+  threadId?: string | null
   mcpPath: string
   cliPath: string
   t: Messages
   onClose: () => void
 }
 
-export const ConnectModal = ({ channelId, mcpPath, cliPath, t, onClose }: ConnectModalProps) => {
+export const ConnectModal = ({
+  channelId,
+  threadId,
+  mcpPath,
+  cliPath,
+  t,
+  onClose,
+}: ConnectModalProps) => {
   const [copied, setCopied] = useState<string | null>(null)
   const targetChannel = channelId.startsWith('dm:') ? 'general' : channelId
 
@@ -33,13 +41,15 @@ export const ConnectModal = ({ channelId, mcpPath, cliPath, t, onClose }: Connec
     null,
     2,
   )
-  const promptSnippet = t.starterPrompt(targetChannel, cliPath)
+  const promptSnippet = threadId
+    ? t.starterPromptThread(targetChannel, threadId, cliPath)
+    : t.starterPrompt(targetChannel, cliPath)
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>{t.connectTitle}</h2>
+          <h2>{threadId ? t.connectTitleThread : t.connectTitle}</h2>
           <button type="button" className="btn ghost" onClick={onClose}>
             {t.close}
           </button>
@@ -69,7 +79,9 @@ export const ConnectModal = ({ channelId, mcpPath, cliPath, t, onClose }: Connec
           {copied === 'gemini' ? t.copied : t.copyMcpJson}
         </button>
 
-        <h3>{t.connectStep2(targetChannel)}</h3>
+        <h3>
+          {threadId ? t.connectStep2Thread(targetChannel, threadId) : t.connectStep2(targetChannel)}
+        </h3>
         <div className="code-block">{promptSnippet}</div>
         <button type="button" className="btn primary" onClick={() => void copy('prompt', promptSnippet)}>
           {copied === 'prompt' ? t.promptCopied : t.copyStarterPrompt}

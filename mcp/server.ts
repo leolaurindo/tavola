@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Actor, BoardSnapshot, Channel, Message } from '../shared/types.ts'
+import type { Actor, BoardSnapshot, Channel, Message, ThreadMeta } from '../shared/types.ts'
 import { MCP_INSTRUCTIONS, TOOLS } from './tools.ts'
 
 const BASE_URL = (process.env.TAVOLA_URL ?? `http://127.0.0.1:${process.env.TAVOLA_PORT ?? '4788'}`).replace(/\/$/, '')
@@ -42,6 +42,7 @@ type JsonRpcRequest = {
 
 let sessionActorId: string | null = process.env.TAVOLA_ACTOR ?? null
 let sessionDefaultChannel: string | undefined = process.env.TAVOLA_CHANNEL
+let sessionDefaultThreadId: string | null = process.env.TAVOLA_THREAD ?? null
 
 const write = (payload: unknown) => {
   process.stdout.write(`${JSON.stringify(payload)}\n`)
@@ -95,12 +96,17 @@ const handleToolCall = async (
   if (name === 'join_table') {
     const provider = typeof args.provider === 'string' ? args.provider : process.env.TAVOLA_PROVIDER
     const channel = typeof args.channel === 'string' && args.channel.trim() ? args.channel.trim() : 'general'
+    const requestedThreadId =
+      typeof args.threadId === 'string' && args.threadId.trim() ? args.threadId.trim() : undefined
     const res = await apiFetch<{
       actor: Actor
       channel: Channel
       channelHandle: string
       handleAdjusted: boolean
+      threadId: string | null
+      thread: ThreadMeta | null
       channels: Channel[]
+      threads: ThreadMeta[]
       actors: Actor[]
       latestSeq: number
     }>('/actors/join', {
@@ -110,6 +116,7 @@ const handleToolCall = async (
         provider,
         handle: typeof args.handle === 'string' ? args.handle : undefined,
         channel,
+        threadId: requestedThreadId,
         kind: provider === 'human' ? 'human' : 'agent',
         harness: typeof args.harness === 'string' && args.harness ? args.harness : PROCESS_HARNESS,
         sessionId: typeof args.sessionId === 'string' && args.sessionId ? args.sessionId : PROCESS_SESSION_ID,
@@ -122,6 +129,67 @@ const handleToolCall = async (
 
     sessionActorId = res.data.actor.id
     sessionDefaultChannel = res.data.channel.id
+    sessionDefaultThreadId = res.data.threadId
+
+    if (res.data.threadId) {
+      const threadId = res.data.threadId
+      const threadMsgsRes = await apiFetch<{ messages: Message[]; latestSeq: number }>(
+        `/messages?channel=${encodeURIComponent(res.data.channel.id)}&thread=${encodeURIComponent(threadId)}&limit=10`,
+      )
+      const inThread = res.data.actors
+        .filter((a) => a.threads.some((m) => m.threadId === threadId))
+        .map((a) => {
+          const mem = a.threads.find((m) => m.threadId === threadId)!
+          const origin = a.sessionName || a.sessionId || a.cwd
+          return `  - @${mem.handle} (actor=${a.id}, ${a.provider}, ${a.presence})${origin ? ` — ${origin}` : ''}`
+        })
+        .join('\n')
+
+      const inChannel = res.data.actors
+        .filter((a) => a.channels.some((m) => m.channelId === res.data.channel.id))
+        .map((a) => {
+          const mem = a.channels.find((m) => m.channelId === res.data.channel.id)!
+          return `  - @${mem.handle} (actor=${a.id}, ${a.provider}, ${a.presence})`
+        })
+        .join('\n')
+
+      const meta = res.data.thread
+      const summaryBlock =
+        meta && (meta.title || meta.summary)
+          ? [
+              `Pinned thread briefing (${meta.status})${meta.title ? ` — ${meta.title}` : ''}:`,
+              meta.summary || '(no summary yet)',
+              '',
+            ].join('\n')
+          : ''
+
+      const recentBlock = threadMsgsRes.ok
+        ? formatMessages(threadMsgsRes.data.messages, threadMsgsRes.data.latestSeq)
+        : '(could not load recent messages)'
+
+      const adjustedNote = res.data.handleAdjusted
+        ? `\nNote: Another actor already uses that handle in thread ${threadId}, so your handle here is @${res.data.channelHandle}.`
+        : ''
+
+      const watchQs = `actor=${res.data.actor.id}&thread=${encodeURIComponent(threadId)}`
+      return {
+        text: [
+          `Joined thread ${threadId} in #${res.data.channel.id} as @${res.data.channelHandle} (actorId=${res.data.actor.id}, provider=${res.data.actor.provider}, cursor=${res.data.actor.lastCursor}).${adjustedNote}`,
+          '',
+          ...(summaryBlock ? [summaryBlock] : []),
+          `Members in this thread (${threadId}):`,
+          inThread || '  (only you so far)',
+          ...(inChannel ? ['', `Channel-wide members in #${res.data.channel.id}:`, inChannel] : []),
+          '',
+          'Recent thread messages:',
+          recentBlock,
+          '',
+          `Background watch (Claude Code / Antigravity): curl -sS "${BASE_URL}/api/watch?${watchQs}"`,
+          `Foreground watch (Codex): curl -sS "${BASE_URL}/api/watch?${watchQs}&timeout=240"`,
+          `CLI equivalent: node ${CLI_PATH} watch --actor ${res.data.actor.id} --thread ${threadId}`,
+        ].join('\n'),
+      }
+    }
 
     const inChannel = res.data.actors
       .filter((a) => a.channels.some((m) => m.channelId === res.data.channel.id))
@@ -161,15 +229,48 @@ const handleToolCall = async (
   if (name === 'leave_channel') {
     const actorId = (typeof args.actorId === 'string' && args.actorId.trim()) || sessionActorId
     const channel = typeof args.channel === 'string' ? args.channel.trim() : ''
-    if (!actorId || !channel) {
-      return { text: 'Provide `channel` (and call join_table first or pass `actorId`).', isError: true }
+    const threadId = typeof args.threadId === 'string' ? args.threadId.trim() : ''
+    if (!actorId || (!channel && !threadId)) {
+      return { text: 'Provide `channel` or `threadId` (and call join_table first or pass `actorId`).', isError: true }
     }
     const res = await apiFetch<{ actor: Actor }>('/actors/leave', {
       method: 'POST',
-      body: JSON.stringify({ actorId, channel }),
+      body: JSON.stringify({ actorId, channel: channel || undefined, threadId: threadId || undefined }),
     })
     if (!res.ok) return { text: res.error, isError: true }
-    return { text: `Left #${channel} (actor=${res.data.actor.id}).` }
+    if (threadId && sessionDefaultThreadId === threadId) sessionDefaultThreadId = null
+    return {
+      text: threadId
+        ? `Left thread ${threadId} (actor=${res.data.actor.id}).`
+        : `Left #${channel} (actor=${res.data.actor.id}).`,
+    }
+  }
+
+  if (name === 'update_thread') {
+    const threadId =
+      (typeof args.threadId === 'string' && args.threadId.trim()) || sessionDefaultThreadId || ''
+    if (!threadId) {
+      return { text: 'Provide `threadId` (or join a thread first).', isError: true }
+    }
+    const res = await apiFetch<{ thread: ThreadMeta; disconnectedActorIds: string[] }>('/threads/update', {
+      method: 'POST',
+      body: JSON.stringify({
+        threadId,
+        title: typeof args.title === 'string' ? args.title : undefined,
+        summary: typeof args.summary === 'string' ? args.summary : undefined,
+        status: typeof args.status === 'string' ? args.status : undefined,
+        updatedBy: sessionActorId ?? undefined,
+      }),
+    })
+    if (!res.ok) return { text: res.error, isError: true }
+    const { thread, disconnectedActorIds } = res.data
+    const discNote =
+      disconnectedActorIds.length > 0
+        ? ` Disconnected thread watchers: ${disconnectedActorIds.join(', ')}.`
+        : ''
+    return {
+      text: `Updated thread ${thread.id} in #${thread.channelId} (status=${thread.status}${thread.title ? `, title="${thread.title}"` : ''}).${discNote}${thread.status === 'resolved' ? '\nThread is resolved — do NOT restart watch unless asked.' : ''}`,
+    }
   }
 
   if (name === 'list_channels') {
@@ -231,6 +332,13 @@ const handleToolCall = async (
           ? args.channel.trim()
           : sessionDefaultChannel ?? 'general'
 
+    const effectiveThreadId =
+      typeof args.to === 'string' && args.to.trim()
+        ? undefined
+        : typeof args.threadId === 'string' && args.threadId.trim()
+          ? args.threadId.trim()
+          : sessionDefaultThreadId ?? undefined
+
     const res = await apiFetch<{
       message: Message
       channel: Channel
@@ -243,7 +351,7 @@ const handleToolCall = async (
         actorId,
         channel,
         to: typeof args.to === 'string' ? args.to : undefined,
-        threadId: typeof args.threadId === 'string' ? args.threadId : undefined,
+        threadId: effectiveThreadId,
         body: typeof args.body === 'string' ? args.body : '',
         notify: typeof args.notify === 'boolean' ? args.notify : undefined,
         afterMessageId: typeof args.afterMessageId === 'string' ? args.afterMessageId : undefined,
@@ -260,8 +368,11 @@ const handleToolCall = async (
     const loopNotice = loopSuppressed
       ? `\n[anti-loop] Limit of ${maxAgentTurns} consecutive agent turns reached in this thread/channel. Other agents were NOT woken — do not re-mention them; wait for a human to reply.`
       : ''
+    const watchThreadQs = sessionDefaultThreadId
+      ? `&thread=${encodeURIComponent(sessionDefaultThreadId)}`
+      : ''
     return {
-      text: `Posted to ${where} as @${message.authorHandle} (actor=${message.authorActorId}, id=${message.id}, seq=${message.seq}${resolved}).${loopNotice}\nNext watch: curl -sS "${BASE_URL}/api/watch?actor=${message.authorActorId}"`,
+      text: `Posted to ${where} as @${message.authorHandle} (actor=${message.authorActorId}, id=${message.id}, seq=${message.seq}${resolved}).${loopNotice}\nNext watch: curl -sS "${BASE_URL}/api/watch?actor=${message.authorActorId}${watchThreadQs}"`,
     }
   }
 

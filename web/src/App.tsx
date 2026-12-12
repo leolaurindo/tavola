@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import { groupChannelThreads, threadUnreadCount } from '../../shared/threads.ts'
-import type { Actor, BoardEvent, Channel, Message, Provider } from '../../shared/types.ts'
+import type { Actor, BoardEvent, Channel, Message, Provider, ThreadMeta } from '../../shared/types.ts'
 import { ActorModal } from './ActorModal.tsx'
 import { createClient } from './api.ts'
 import type { ServerInfo } from './api.ts'
@@ -58,9 +58,11 @@ const previewText = (raw: string): string => {
 
 export const App = () => {
   const [channels, setChannels] = useState<Channel[]>([])
+  const [threads, setThreads] = useState<ThreadMeta[]>([])
   const [actors, setActors] = useState<Actor[]>([])
   const [activeChannelId, setActiveChannelId] = useState('general')
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
+  const [pendingThreadId, setPendingThreadId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [connected, setConnected] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -71,6 +73,11 @@ export const App = () => {
   const [addingChannel, setAddingChannel] = useState(false)
   const [newChannelName, setNewChannelName] = useState('')
   const [showConnect, setShowConnect] = useState(false)
+  const [connectThreadId, setConnectThreadId] = useState<string | null>(null)
+  const [editingSummary, setEditingSummary] = useState(false)
+  const [summaryTitleDraft, setSummaryTitleDraft] = useState('')
+  const [summaryBodyDraft, setSummaryBodyDraft] = useState('')
+  const [savingThread, setSavingThread] = useState(false)
   const [showChannelModal, setShowChannelModal] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [rosterScope, setRosterScope] = useState<'channel' | 'all'>('channel')
@@ -180,6 +187,7 @@ export const App = () => {
       .then((snap) => {
         if (cancelled) return
         setChannels([...snap.channels])
+        setThreads([...(snap.threads ?? [])])
         setActors([...snap.actors])
         setChannelReadSeq((prev) => {
           let changed = false
@@ -214,9 +222,18 @@ export const App = () => {
         }
         if (event.type === 'channel.deleted') {
           setChannels((prev) => prev.filter((c) => c.id !== event.channelId))
+          setThreads((prev) => prev.filter((th) => th.channelId !== event.channelId))
           if (activeChannelRef.current === event.channelId) {
             setActiveChannelId('general')
           }
+          return
+        }
+        if (event.type === 'thread.updated') {
+          setThreads((prev) => {
+            const exists = prev.some((th) => th.id === event.thread.id)
+            if (!exists) return [event.thread, ...prev]
+            return prev.map((th) => (th.id === event.thread.id ? event.thread : th))
+          })
           return
         }
         if (event.type === 'actor.updated') {
@@ -311,7 +328,9 @@ export const App = () => {
 
   useEffect(() => {
     let cancelled = false
-    setActiveThreadId(null)
+    setActiveThreadId(pendingThreadId)
+    setPendingThreadId(null)
+    setEditingSummary(false)
     setExpandedUnreadAfter({})
     setChannelUnreadCounts((prev) => {
       if (!prev[activeChannelId]) return prev
@@ -379,6 +398,8 @@ export const App = () => {
   )
 
   const actorById = useMemo(() => new Map(actors.map((a) => [a.id, a])), [actors])
+  const threadById = useMemo(() => new Map(threads.map((th) => [th.id, th])), [threads])
+  const activeThreadMeta = activeThreadId ? threadById.get(activeThreadId) ?? null : null
 
   const channelActors = useMemo(() => {
     if (!activeChannel) return []
@@ -390,11 +411,29 @@ export const App = () => {
     return actors.filter((a) => a.channels.some((m) => m.channelId === activeChannel.id))
   }, [actors, activeChannel, actorById])
 
-  const visibleRoster = rosterScope === 'channel' ? channelActors : actors
-  const listeningInScope = useMemo(
-    () => visibleRoster.filter((a) => a.kind === 'agent' && a.presence === 'listening'),
-    [visibleRoster],
-  )
+  const threadActors = useMemo(() => {
+    if (!activeThreadId) return []
+    return actors.filter((a) => a.threads.some((m) => m.threadId === activeThreadId))
+  }, [actors, activeThreadId])
+
+  const scopeActors = useMemo(() => {
+    if (!activeThreadId) return channelActors
+    const seen = new Set(threadActors.map((a) => a.id))
+    return [...threadActors, ...channelActors.filter((a) => !seen.has(a.id))]
+  }, [activeThreadId, threadActors, channelActors])
+
+  const visibleRoster = rosterScope === 'channel' ? scopeActors : actors
+  const listeningInScope = useMemo(() => {
+    if (rosterScope === 'channel' && activeThreadId) {
+      return threadActors.filter(
+        (a) =>
+          a.kind === 'agent' &&
+          a.presence === 'listening' &&
+          a.listeningOn.includes(`thread:${activeThreadId}`),
+      )
+    }
+    return visibleRoster.filter((a) => a.kind === 'agent' && a.presence === 'listening')
+  }, [visibleRoster, rosterScope, activeThreadId, threadActors])
   const inspectedActor = inspectedActorId ? actorById.get(inspectedActorId) ?? null : null
 
   const isReadOnlyDm =
@@ -421,7 +460,9 @@ export const App = () => {
   const handleDisconnectScope = async () => {
     setError(null)
     try {
-      if (rosterScope === 'channel') {
+      if (rosterScope === 'channel' && activeThreadId) {
+        await client.disconnectActors({ threadId: activeThreadId })
+      } else if (rosterScope === 'channel') {
         await client.disconnectActors({ channel: activeChannelId })
       } else {
         await client.disconnectActors({ all: true })
@@ -429,6 +470,65 @@ export const App = () => {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  const openSummaryEditor = () => {
+    setSummaryTitleDraft(activeThreadMeta?.title ?? '')
+    setSummaryBodyDraft(activeThreadMeta?.summary ?? '')
+    setEditingSummary(true)
+  }
+
+  const handleSaveThreadSummary = async () => {
+    if (!activeThreadId || savingThread) return
+    setSavingThread(true)
+    setError(null)
+    try {
+      await client.updateThread({
+        threadId: activeThreadId,
+        title: summaryTitleDraft,
+        summary: summaryBodyDraft,
+        updatedBy: normalizedMe,
+      })
+      setEditingSummary(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingThread(false)
+    }
+  }
+
+  const handleToggleThreadStatus = async () => {
+    if (!activeThreadId || savingThread) return
+    setSavingThread(true)
+    setError(null)
+    try {
+      const nextStatus = activeThreadMeta?.status === 'resolved' ? 'open' : 'resolved'
+      await client.updateThread({
+        threadId: activeThreadId,
+        status: nextStatus,
+        updatedBy: normalizedMe,
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingThread(false)
+    }
+  }
+
+  const handleAskSummarize = () => {
+    if (!activeThreadId) return
+    const candidate =
+      threadActors.find((a) => a.kind === 'agent' && a.presence === 'listening') ??
+      threadActors.find((a) => a.kind === 'agent') ??
+      channelActors.find((a) => a.kind === 'agent' && a.presence === 'listening') ??
+      channelActors.find((a) => a.kind === 'agent')
+    if (!candidate) {
+      openSummaryEditor()
+      return
+    }
+    const threadMem = candidate.threads.find((m) => m.threadId === activeThreadId)
+    const mention = threadMem?.handle ?? handleOfInActiveChannel(candidate)
+    setDraft(t.summarizePrompt(mention))
   }
 
   const channelUnread = (ch: Channel): { isUnread: boolean; count: number } => {
@@ -465,6 +565,7 @@ export const App = () => {
 
   const openThreadView = (rootId: string) => {
     setActiveThreadId(rootId)
+    setEditingSummary(false)
     setCollapsedThreads((prev) => {
       if (prev[rootId] === undefined) return prev
       const next = { ...prev }
@@ -476,20 +577,50 @@ export const App = () => {
   const handleOfInActiveChannel = (actor: Actor) =>
     actor.channels.find((m) => m.channelId === activeChannelId)?.handle ?? actor.handle
 
+  const handleOfInActiveScope = (actor: Actor) => {
+    if (activeThreadId) {
+      const tm = actor.threads.find((m) => m.threadId === activeThreadId)
+      if (tm) return tm.handle
+    }
+    return handleOfInActiveChannel(actor)
+  }
+
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     const list: MentionCandidate[] = []
     const seenHandles = new Set<string>()
+    const addedActorIds = new Set<string>()
+
+    if (activeThreadId) {
+      for (const actor of threadActors) {
+        if (actor.id === normalizedMe) continue
+        const h = actor.threads.find((m) => m.threadId === activeThreadId)?.handle ?? actor.handle
+        seenHandles.add(h)
+        addedActorIds.add(actor.id)
+        list.push({
+          key: `thread:${actor.id}`,
+          handle: h,
+          provider: actor.provider,
+          presence: actor.presence,
+          subtitle: `${t.inThisThreadSub}${actor.sessionName ? ` · ${actor.sessionName}` : ''}`,
+        })
+      }
+    }
 
     for (const actor of channelActors) {
-      if (actor.id === normalizedMe) continue
+      if (actor.id === normalizedMe || addedActorIds.has(actor.id)) continue
       const h = handleOfInActiveChannel(actor)
-      seenHandles.add(h)
+      // Inside a thread, if a thread-scoped actor owns `@handle`, use exact `@actorId` for the channel actor.
+      const token = activeThreadId && seenHandles.has(h) ? actor.id : h
+      seenHandles.add(token)
+      addedActorIds.add(actor.id)
       list.push({
         key: actor.id,
-        handle: h,
+        handle: token,
         provider: actor.provider,
         presence: actor.presence,
-        subtitle: actor.sessionName || actor.id,
+        subtitle: activeThreadId
+          ? `${t.inChannelSub(activeChannelId)}${actor.sessionName ? ` · ${actor.sessionName}` : ''}`
+          : actor.sessionName || actor.id,
       })
     }
 
@@ -501,10 +632,12 @@ export const App = () => {
     })
 
     for (const actor of actors) {
-      if (actor.id === normalizedMe) continue
-      if (channelActors.some((c) => c.id === actor.id)) continue
+      if (actor.id === normalizedMe || addedActorIds.has(actor.id)) continue
       const token = seenHandles.has(actor.handle) ? actor.id : actor.handle
-      const rooms = actor.channels.map((m) => `#${m.channelId}`).join(' ')
+      const rooms = [
+        ...actor.channels.map((m) => `#${m.channelId}`),
+        ...actor.threads.map((m) => `#${m.channelId}/${m.threadId.slice(0, 8)}`),
+      ].join(' ')
       list.push({
         key: `other:${actor.id}`,
         handle: token,
@@ -515,7 +648,17 @@ export const App = () => {
     }
 
     return list
-  }, [channelActors, actors, activeChannelId, normalizedMe, t.allInChannelSub])
+  }, [
+    activeThreadId,
+    threadActors,
+    channelActors,
+    actors,
+    activeChannelId,
+    normalizedMe,
+    t.allInChannelSub,
+    t.inThisThreadSub,
+    t.inChannelSub,
+  ])
 
   const knownMentionHandles = useMemo(() => {
     const set = new Set<string>(['all', 'everyone'])
@@ -700,7 +843,7 @@ export const App = () => {
               className={`roster-tab ${rosterScope === 'channel' ? 'active' : ''}`}
               onClick={() => setRosterScope('channel')}
             >
-              {t.inChannel(channelActors.length)}
+              {activeThreadId ? t.inThreadTab(scopeActors.length) : t.inChannel(channelActors.length)}
             </button>
             <button
               type="button"
@@ -717,22 +860,36 @@ export const App = () => {
               className="disconnect-scope-btn"
               onClick={() => void handleDisconnectScope()}
             >
-              {t.disconnectScopeBtn(listeningInScope.length, rosterScope)}
+              {t.disconnectScopeBtn(
+                listeningInScope.length,
+                rosterScope === 'channel' && activeThreadId ? 'thread' : rosterScope,
+              )}
             </button>
           )}
 
           {visibleRoster.length === 0 ? (
             <div style={{ padding: '6px 8px', color: 'var(--text-faint)', fontSize: 12 }}>
-              {rosterScope === 'channel' ? t.noAgentsInChannel : t.noAgentsConnected}
+              {rosterScope === 'channel'
+                ? activeThreadId
+                  ? t.noAgentsInThread
+                  : t.noAgentsInChannel
+                : t.noAgentsConnected}
             </div>
           ) : (
             visibleRoster.map((actor) => {
+              const isThreadMember =
+                activeThreadId !== null && actor.threads.some((m) => m.threadId === activeThreadId)
               const shownHandle =
-                rosterScope === 'channel' ? handleOfInActiveChannel(actor) : actor.handle
+                rosterScope === 'channel' ? handleOfInActiveScope(actor) : actor.handle
               const subline =
                 rosterScope === 'all'
-                  ? actor.channels.map((m) => `#${m.channelId}`).join(' ')
-                  : actor.sessionName || actor.id
+                  ? [
+                      ...actor.channels.map((m) => `#${m.channelId}`),
+                      ...actor.threads.map((m) => `#${m.channelId}/${m.threadId.slice(0, 8)}`),
+                    ].join(' ')
+                  : activeThreadId
+                    ? `${isThreadMember ? t.inThisThreadSub : t.inChannelSub(activeChannelId)}${actor.sessionName ? ` · ${actor.sessionName}` : ''}`
+                    : actor.sessionName || actor.id
               return (
                 <button
                   key={actor.id}
@@ -769,7 +926,10 @@ export const App = () => {
             type="button"
             className="btn primary"
             style={{ width: '100%' }}
-            onClick={() => setShowConnect(true)}
+            onClick={() => {
+              setConnectThreadId(null)
+              setShowConnect(true)
+            }}
           >
             {t.connectAgentBtn}
           </button>
@@ -829,14 +989,116 @@ export const App = () => {
         {error && <div className="error-banner">{error}</div>}
 
         {activeThreadId && (
-          <div className="thread-banner">
-            <span>
-              {t.replyingInThread} <code>{activeThreadId}</code>
-            </span>
-            <button type="button" className="btn ghost" onClick={() => setActiveThreadId(null)}>
-              {t.backToChannel}
-            </button>
-          </div>
+          <>
+            <div className="thread-banner">
+              <div className="thread-banner-left">
+                <span className="thread-banner-title">
+                  {activeThreadMeta?.title || (
+                    <>
+                      {t.replyingInThread} <code>{activeThreadId}</code>
+                    </>
+                  )}
+                </span>
+                <span
+                  className={`msg-flag ${activeThreadMeta?.status === 'resolved' ? 'resolved' : ''}`}
+                >
+                  {activeThreadMeta?.status === 'resolved' ? t.threadResolved : t.threadOpen}
+                </span>
+              </div>
+              <div className="thread-banner-actions">
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setConnectThreadId(activeThreadId)
+                    setShowConnect(true)
+                  }}
+                >
+                  {t.connectToThread}
+                </button>
+                <button type="button" className="btn ghost" onClick={handleAskSummarize}>
+                  {t.askSummarize}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={savingThread}
+                  onClick={() => void handleToggleThreadStatus()}
+                >
+                  {activeThreadMeta?.status === 'resolved' ? t.reopenThread : t.resolveThread}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setActiveThreadId(null)
+                    setEditingSummary(false)
+                  }}
+                >
+                  {t.backToChannel}
+                </button>
+              </div>
+            </div>
+
+            <div className="thread-summary-card">
+              <div className="thread-summary-card-head">
+                <span className="thread-summary-card-label">
+                  {t.threadSummaryHeader}
+                  {activeThreadMeta?.updatedBy && (
+                    <span className="thread-summary-by"> · {t.updatedBy(activeThreadMeta.updatedBy)}</span>
+                  )}
+                </span>
+                {!editingSummary && (
+                  <button type="button" className="btn ghost" onClick={openSummaryEditor}>
+                    {activeThreadMeta?.summary || activeThreadMeta?.title ? t.editSummary : t.addSummary}
+                  </button>
+                )}
+              </div>
+
+              {editingSummary ? (
+                <form
+                  className="thread-summary-form"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void handleSaveThreadSummary()
+                  }}
+                >
+                  <input
+                    value={summaryTitleDraft}
+                    onChange={(e) => setSummaryTitleDraft(e.target.value)}
+                    placeholder={t.threadTitlePlaceholder}
+                    aria-label={t.threadTitleLabel}
+                  />
+                  <textarea
+                    rows={3}
+                    value={summaryBodyDraft}
+                    onChange={(e) => setSummaryBodyDraft(e.target.value)}
+                    placeholder={t.threadSummaryPlaceholder}
+                    aria-label={t.threadSummaryLabel}
+                  />
+                  <div className="thread-summary-form-actions">
+                    <button type="submit" className="btn primary" disabled={savingThread}>
+                      {t.saveChanges}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => setEditingSummary(false)}
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                </form>
+              ) : activeThreadMeta?.summary ? (
+                <div
+                  className="thread-summary-body message-body"
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(activeThreadMeta.summary) }}
+                />
+              ) : (
+                <div className="thread-summary-empty">{t.threadSummaryEmpty}</div>
+              )}
+            </div>
+          </>
         )}
 
         <div className="feed" ref={feedRef}>
@@ -896,6 +1158,10 @@ export const App = () => {
           ) : (
             threadGroups.map(({ root, replies, latestSeq }) => {
               const rootActor = actorById.get(root.authorActorId)
+              const meta = threadById.get(root.id)
+              const rootThreadMembers = actors.filter((a) =>
+                a.threads.some((m) => m.threadId === root.id),
+              )
               const collapsedAtSeq = collapsedThreads[root.id]
               const isCollapsed = collapsedAtSeq !== undefined
               const unread = threadUnreadCount(replies, collapsedAtSeq, normalizedMe)
@@ -909,7 +1175,18 @@ export const App = () => {
 
               return (
                 <div key={root.id} className="thread-group">
-                  <article className="message">
+                  <article className={`message ${meta?.status === 'resolved' ? 'thread-resolved' : ''}`}>
+                    {(meta?.title || meta?.status === 'resolved' || rootThreadMembers.length > 0) && (
+                      <div className="thread-card-header">
+                        {meta?.title && <span className="thread-card-title">{meta.title}</span>}
+                        {meta?.status === 'resolved' && (
+                          <span className="msg-flag resolved">{t.threadResolved}</span>
+                        )}
+                        {rootThreadMembers.length > 0 && (
+                          <span className="msg-flag">{t.threadMembersBadge(rootThreadMembers.length)}</span>
+                        )}
+                      </div>
+                    )}
                     <div className="message-meta">
                       <div className="message-author">
                         <ProviderIcon
@@ -951,6 +1228,15 @@ export const App = () => {
                       className="message-body"
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(root.body) }}
                     />
+                    {meta?.summary && (
+                      <button
+                        type="button"
+                        className="thread-card-summary"
+                        onClick={() => openThreadView(root.id)}
+                      >
+                        <strong>{t.threadSummaryHeader}:</strong> {previewText(meta.summary)}
+                      </button>
+                    )}
                   </article>
 
                   {replies.length > 0 && isCollapsed && (
@@ -1093,17 +1379,35 @@ export const App = () => {
                 <button type="button" className="chip" onClick={() => insertMention('all')}>
                   @all
                 </button>
-                {channelActors
-                  .filter((a) => a.id !== normalizedMe)
-                  .map((a) => {
+                {(() => {
+                  const usedHandles = new Set<string>()
+                  const items: { id: string; token: string; listening: boolean }[] = []
+                  if (activeThreadId) {
+                    for (const a of threadActors) {
+                      if (a.id === normalizedMe) continue
+                      const h = a.threads.find((m) => m.threadId === activeThreadId)?.handle ?? a.handle
+                      usedHandles.add(h)
+                      items.push({ id: a.id, token: h, listening: a.presence === 'listening' })
+                    }
+                  }
+                  for (const a of channelActors) {
+                    if (a.id === normalizedMe || items.some((x) => x.id === a.id)) continue
                     const h = handleOfInActiveChannel(a)
-                    return (
-                      <button key={a.id} type="button" className="chip" onClick={() => insertMention(h)}>
-                        @{h}
-                        {a.presence === 'listening' ? ' ●' : ''}
-                      </button>
-                    )
-                  })}
+                    const token = activeThreadId && usedHandles.has(h) ? a.id : h
+                    items.push({ id: a.id, token, listening: a.presence === 'listening' })
+                  }
+                  return items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="chip"
+                      onClick={() => insertMention(item.token)}
+                    >
+                      @{item.token}
+                      {item.listening ? ' ●' : ''}
+                    </button>
+                  ))
+                })()}
               </div>
               <Composer
                 value={draft}
@@ -1127,10 +1431,14 @@ export const App = () => {
       {showConnect && (
         <ConnectModal
           channelId={activeChannelId}
+          threadId={connectThreadId}
           mcpPath={serverInfo?.mcpPath ?? '<path-to-tavola>/mcp/server.ts'}
           cliPath={serverInfo?.cliPath ?? '<path-to-tavola>/cli/tavola.ts'}
           t={t}
-          onClose={() => setShowConnect(false)}
+          onClose={() => {
+            setShowConnect(false)
+            setConnectThreadId(null)
+          }}
         />
       )}
 
@@ -1163,15 +1471,26 @@ export const App = () => {
         <ActorModal
           actor={inspectedActor}
           activeChannelId={activeChannelId}
+          activeThreadId={activeThreadId}
           t={t}
           onSelectChannel={(id) => setActiveChannelId(id)}
+          onSelectThread={(channelId, threadId) => {
+            if (channelId === activeChannelId) {
+              openThreadView(threadId)
+            } else {
+              setPendingThreadId(threadId)
+              setActiveChannelId(channelId)
+            }
+          }}
           onMention={(m) => insertMention(m)}
-          onDisconnect={async ({ leaveChannel }) => {
+          onDisconnect={async ({ leaveChannel, leaveThread }) => {
             try {
               await client.disconnectActors({
                 actorId: inspectedActor.id,
                 channel: activeChannelId,
+                threadId: activeThreadId ?? undefined,
                 leaveChannel,
+                leaveThread,
               })
               setError(null)
             } catch (err) {

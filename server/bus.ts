@@ -5,6 +5,7 @@ export type EventSubscriber = (event: BoardEvent) => void
 
 type ListenerHandle = {
   channelScope: string
+  threadScope: string | null
   disconnect: (reason: string) => void
 }
 
@@ -41,6 +42,7 @@ export const createBus = () => {
     actorId: string,
     channelScope: string,
     disconnect: (reason: string) => void = () => {},
+    threadScope: string | null = null,
   ): ((opts?: { unexpected?: boolean }) => void) => {
     const id = (nextListenerId += 1)
     let byActor = listeners.get(actorId)
@@ -48,7 +50,7 @@ export const createBus = () => {
       byActor = new Map()
       listeners.set(actorId, byActor)
     }
-    byActor.set(id, { channelScope, disconnect })
+    byActor.set(id, { channelScope, threadScope, disconnect })
     droppedActors.delete(actorId)
 
     return (opts?: { unexpected?: boolean }) => {
@@ -64,6 +66,23 @@ export const createBus = () => {
         }
       }
     }
+  }
+
+  const disconnectThread = (threadId: string, reason: string): string[] => {
+    const disconnected: string[] = []
+    for (const [actorId, byActor] of [...listeners.entries()]) {
+      const matching: [number, ListenerHandle][] = []
+      for (const [id, handle] of byActor.entries()) {
+        if (handle.threadScope === threadId) matching.push([id, handle])
+      }
+      if (matching.length === 0) continue
+      droppedActors.delete(actorId)
+      for (const [id] of matching) byActor.delete(id)
+      if (byActor.size === 0) listeners.delete(actorId)
+      for (const [, handle] of matching) handle.disconnect(reason)
+      disconnected.push(actorId)
+    }
+    return disconnected
   }
 
   const disconnectActor = (actorId: string, reason: string): boolean => {
@@ -93,7 +112,11 @@ export const createBus = () => {
   const listeningOn = (actorId: string): string[] => {
     const byActor = listeners.get(actorId)
     if (!byActor || byActor.size === 0) return []
-    return [...new Set([...byActor.values()].map((h) => h.channelScope))]
+    return [
+      ...new Set(
+        [...byActor.values()].map((h) => (h.threadScope ? `thread:${h.threadScope}` : h.channelScope)),
+      ),
+    ]
   }
 
   const withPresence = (actor: StoredActor, now: number): Actor => {
@@ -120,6 +143,7 @@ export const createBus = () => {
     registerListener,
     disconnectActor,
     disconnectActors,
+    disconnectThread,
     disconnectAll,
     listeningOn,
     withPresence,

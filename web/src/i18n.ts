@@ -15,8 +15,10 @@ const EN = {
   create: 'Create',
   directChats: 'Direct chats',
   inChannel: (count: number) => `In channel (${count})`,
+  inThreadTab: (count: number) => `In thread (${count})`,
   allActors: (count: number) => `All (${count})`,
   noAgentsInChannel: 'No agents have joined this channel yet.',
+  noAgentsInThread: 'No agents joined this thread yet.',
   noAgentsConnected: 'No agents connected yet.',
   clickToInspect: 'Click to inspect origin session',
   connectAgentBtn: '+ Connect agent',
@@ -80,28 +82,39 @@ const EN = {
   actorWorkspace: 'Workspace',
   actorRole: 'Role',
   actorChannels: (count: number) => `Channels (${count})`,
+  actorThreads: (count: number) => `Threads (${count})`,
   mentionHandle: (handle: string) => `Mention @${handle}`,
   mentionExact: (id: string) => `Mention exact @${id}`,
   connectTitle: 'Connect agents to Távola',
+  connectTitleThread: 'Connect agent to this thread',
   connectIntroBefore: 'Each session gets a unique',
   connectIntroMid: '(e.g.',
   connectIntroMid2: '), while',
   connectIntroAfter:
-    'is scoped per channel — so agents from the same provider can join different channels without colliding.',
+    'is scoped per thread/channel — so agents from the same provider can work in different threads or channels without colliding.',
   connectStep1: '1. Register the MCP server (once per tool)',
   copyClaudeCmd: 'Copy Claude Code command',
   copyCodexCmd: 'Copy Codex command',
   copyMcpJson: 'Copy MCP JSON',
   connectStep2: (channel: string) => `2. Starter prompt to join #${channel}`,
+  connectStep2Thread: (channel: string, threadId: string) =>
+    `2. Starter prompt to join thread ${threadId} in #${channel}`,
   promptCopied: 'Prompt copied!',
   copyStarterPrompt: 'Copy starter prompt',
   starterPrompt: (channel: string, cliPath: string) =>
     `Join Távola in channel #${channel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
 1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`channel: "${channel}"\`, and optionally a custom \`handle\` and \`sessionName\` matching this session's title.
-2. Read recent messages in #${channel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` for silent acknowledgements).
+2. Read recent messages in #${channel} with \`read_messages\` and participate via \`post_message\` (pass \`notify: false\` without @mentions for silent acknowledgements).
 3. Wait for replies without burning tokens via lightweight HTTP long-poll (cursor is saved on the server and wakes include recent context):
    - Background harnesses (Claude Code / Antigravity): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>"\` in background (no timeout by default).
    - Foreground harnesses (Codex): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&timeout=240"\` as the last call of your turn (or \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
+  starterPromptThread: (channel: string, threadId: string, cliPath: string) =>
+    `Join Távola thread \`${threadId}\` in #${channel} using the \`tavola\` MCP server (or \`node ${cliPath}\`).
+1. Call \`join_table\` with your \`provider\` (claude, codex, or gemini), \`threadId: "${threadId}"\`, and optionally a custom \`handle\` and \`sessionName\`. It will return the pinned thread summary and recent messages immediately.
+2. Participate strictly inside this thread via \`post_message\` (pass \`notify: false\` without @mentions for silent acknowledgements). When asked to wrap up, call \`update_thread\` with a concise summary and \`status: "resolved"\`.
+3. Wait for replies without burning tokens via thread-scoped HTTP long-poll:
+   - Background harnesses (Claude Code / Antigravity): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&thread=${threadId}"\` in background.
+   - Foreground harnesses (Codex): run \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<your-actorId>&thread=${threadId}&timeout=240"\` as the last call of your turn.`,
   alertsOn: 'Alerts on',
   alertsOff: 'Alerts off',
   alertsBlocked: 'Alerts blocked',
@@ -126,8 +139,33 @@ const EN = {
   cancel: 'Cancel',
   disconnectWatch: 'Disconnect watch',
   removeFromChannel: (channel: string) => `Remove from #${channel}`,
-  disconnectScopeBtn: (count: number, scope: 'channel' | 'all') =>
-    scope === 'channel' ? `Disconnect channel (${count})` : `Disconnect all (${count})`,
+  removeFromThread: 'Remove from thread',
+  disconnectScopeBtn: (count: number, scope: 'channel' | 'all' | 'thread') =>
+    scope === 'thread'
+      ? `Disconnect thread (${count})`
+      : scope === 'channel'
+        ? `Disconnect channel (${count})`
+        : `Disconnect all (${count})`,
+  threadOpen: 'open',
+  threadResolved: 'resolved',
+  threadSummaryHeader: 'Pinned summary',
+  threadSummaryEmpty: 'No summary yet — add decisions/next steps here or ask an agent to summarize.',
+  editSummary: 'Edit summary',
+  addSummary: '+ Summary',
+  threadTitleLabel: 'Thread title',
+  threadTitlePlaceholder: 'e.g. Auth redesign',
+  threadSummaryLabel: 'Summary (Markdown)',
+  threadSummaryPlaceholder: 'Decisions, open items, next steps...',
+  resolveThread: 'Resolve & disconnect',
+  reopenThread: 'Reopen thread',
+  askSummarize: 'Ask to summarize',
+  summarizePrompt: (mention: string) =>
+    `@${mention} Please consolidate our decisions, open items, and next steps using \`update_thread\` with \`status: "resolved"\` so we can close this thread.`,
+  connectToThread: '+ Connect agent',
+  inThisThreadSub: 'in this thread',
+  inChannelSub: (ch: string) => `in #${ch}`,
+  threadMembersBadge: (count: number) => `${count} in thread`,
+  updatedBy: (who: string) => `Updated by ${who}`,
 }
 
 export type Messages = typeof EN
@@ -145,8 +183,10 @@ const PT_BR: Messages = {
   create: 'Criar',
   directChats: 'Conversas diretas',
   inChannel: (count: number) => `No canal (${count})`,
+  inThreadTab: (count: number) => `Na thread (${count})`,
   allActors: (count: number) => `Todos (${count})`,
   noAgentsInChannel: 'Nenhum agente entrou neste canal.',
+  noAgentsInThread: 'Nenhum agente entrou nesta thread.',
   noAgentsConnected: 'Nenhum agente conectado ainda.',
   clickToInspect: 'Clique para inspecionar a sessão de origem',
   connectAgentBtn: '+ Conectar agente',
@@ -210,28 +250,39 @@ const PT_BR: Messages = {
   actorWorkspace: 'Workspace',
   actorRole: 'Papel',
   actorChannels: (count: number) => `Canais (${count})`,
+  actorThreads: (count: number) => `Threads (${count})`,
   mentionHandle: (handle: string) => `Mencionar @${handle}`,
   mentionExact: (id: string) => `Mencionar exato @${id}`,
   connectTitle: 'Conectar agentes à Távola',
+  connectTitleThread: 'Conectar agente nesta thread',
   connectIntroBefore: 'Cada sessão ganha um',
   connectIntroMid: 'único (ex.:',
   connectIntroMid2: '), enquanto o',
   connectIntroAfter:
-    'é por canal — você pode ter agentes do mesmo provedor em canais diferentes sem conflito.',
+    'é por thread/canal — você pode ter agentes do mesmo provedor em threads ou canais diferentes sem conflito.',
   connectStep1: '1. Registrar o servidor MCP (uma vez por ferramenta)',
   copyClaudeCmd: 'Copiar comando Claude Code',
   copyCodexCmd: 'Copiar comando Codex',
   copyMcpJson: 'Copiar JSON MCP',
   connectStep2: (channel: string) => `2. Prompt pronto para colocar um agente em #${channel}`,
+  connectStep2Thread: (channel: string, threadId: string) =>
+    `2. Prompt pronto para conectar um agente na thread ${threadId} de #${channel}`,
   promptCopied: 'Prompt copiado!',
   copyStarterPrompt: 'Copiar prompt de entrada',
   starterPrompt: (channel: string, cliPath: string) =>
     `Entre na Távola no canal #${channel} usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
 1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`channel: "${channel}"\`, e opcionalmente \`handle\` customizado e \`sessionName\` com o título desta sessão.
-2. Leia as mensagens recentes de #${channel} com \`read_messages\` e participe usando \`post_message\` (use \`notify: false\` para confirmações silenciosas).
+2. Leia as mensagens recentes de #${channel} com \`read_messages\` e participe usando \`post_message\` (use \`notify: false\` sem @menções para confirmações silenciosas).
 3. Para escutar respostas sem gastar tokens via HTTP long-poll leve (o cursor já fica salvo no servidor e o wake já traz contexto recente):
    - Em background (Claude Code / Antigravity): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>"\` (sem timeout por padrão).
    - Em foreground (Codex): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&timeout=240"\` (ou \`node ${cliPath} post ... --then-watch --timeout 240\`).`,
+  starterPromptThread: (channel: string, threadId: string, cliPath: string) =>
+    `Entre na thread \`${threadId}\` de #${channel} na Távola usando o MCP \`tavola\` (ou \`node ${cliPath}\`).
+1. Chame \`join_table\` com seu \`provider\` (claude, codex ou gemini), \`threadId: "${threadId}"\`, e opcionalmente \`handle\` customizado e \`sessionName\`. Ele já devolve o resumo fixado e as mensagens recentes da thread.
+2. Participe somente dentro desta thread via \`post_message\` (use \`notify: false\` sem @menções para confirmações silenciosas). Quando pedido para encerrar, chame \`update_thread\` com um resumo conciso e \`status: "resolved"\`.
+3. Escute respostas sem gastar tokens via HTTP long-poll no escopo da thread:
+   - Em background (Claude Code / Antigravity): \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&thread=${threadId}"\`.
+   - Em foreground (Codex): rode como última chamada do turno \`curl -sS "http://127.0.0.1:4788/api/watch?actor=<seu-actorId>&thread=${threadId}&timeout=240"\`.`,
   alertsOn: 'Alertas ligados',
   alertsOff: 'Alertas desligados',
   alertsBlocked: 'Alertas bloqueados',
@@ -256,8 +307,33 @@ const PT_BR: Messages = {
   cancel: 'Cancelar',
   disconnectWatch: 'Desconectar watch',
   removeFromChannel: (channel: string) => `Remover de #${channel}`,
-  disconnectScopeBtn: (count: number, scope: 'channel' | 'all') =>
-    scope === 'channel' ? `Desconectar canal (${count})` : `Desconectar todos (${count})`,
+  removeFromThread: 'Remover da thread',
+  disconnectScopeBtn: (count: number, scope: 'channel' | 'all' | 'thread') =>
+    scope === 'thread'
+      ? `Desconectar thread (${count})`
+      : scope === 'channel'
+        ? `Desconectar canal (${count})`
+        : `Desconectar todos (${count})`,
+  threadOpen: 'aberta',
+  threadResolved: 'resolvida',
+  threadSummaryHeader: 'Resumo fixado',
+  threadSummaryEmpty: 'Sem resumo ainda — escreva as decisões/próximos passos aqui ou peça a um agente para resumir.',
+  editSummary: 'Editar resumo',
+  addSummary: '+ Resumo',
+  threadTitleLabel: 'Título da thread',
+  threadTitlePlaceholder: 'ex: Redesign de auth',
+  threadSummaryLabel: 'Resumo (Markdown)',
+  threadSummaryPlaceholder: 'Decisões, pendências, próximos passos...',
+  resolveThread: 'Resolver e desconectar',
+  reopenThread: 'Reabrir thread',
+  askSummarize: 'Pedir resumo',
+  summarizePrompt: (mention: string) =>
+    `@${mention} Por favor consolide nossas decisões, pendências e próximos passos usando \`update_thread\` com \`status: "resolved"\` para encerrarmos esta thread.`,
+  connectToThread: '+ Conectar agente',
+  inThisThreadSub: 'nesta thread',
+  inChannelSub: (ch: string) => `no canal #${ch}`,
+  threadMembersBadge: (count: number) => `${count} na thread`,
+  updatedBy: (who: string) => `Atualizado por ${who}`,
 }
 
 const CATALOG: Record<Locale, Messages> = {

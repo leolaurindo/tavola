@@ -787,4 +787,171 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     assert.equal(timeoutJson.actorId, geminiId)
     assert.equal((await waitForPresence('active'))?.presence, 'active')
   })
+
+  it('supports thread-scoped mini-boards with handle precedence, pinned summaries, and resolve-disconnect isolation', async () => {
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    await api(srv.baseUrl, '/channels', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'proj', description: 'Main project' }),
+    })
+
+    // Seed two threads in #proj
+    const rootA = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'proj', as: 'alice', kind: 'human', body: 'Topic A: OAuth' }),
+    })
+    const rootB = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'proj', as: 'alice', kind: 'human', body: 'Topic B: Billing' }),
+    })
+    const threadA = rootA.body.data!.message.id
+    const threadB = rootB.body.data!.message.id
+
+    // claude-1 joins the WHOLE channel #proj as @claude
+    const chClaude = await api<{ actor: Actor; channelHandle: string }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'proj', sessionId: 'sess-proj-ch' }),
+    })
+    const chClaudeId = chClaude.body.data!.actor.id // claude-1
+    assert.equal(chClaude.body.data?.channelHandle, 'claude')
+
+    // claude-2 joins ONLY Thread A -> keeps @claude without colliding with channel claude-1!
+    const tAClaude = await api<{ actor: Actor; channelHandle: string; handleAdjusted: boolean; threadId: string }>(
+      srv.baseUrl,
+      '/actors/join',
+      {
+        method: 'POST',
+        body: JSON.stringify({ provider: 'claude', threadId: threadA, sessionId: 'sess-thread-a' }),
+      },
+    )
+    const tAClaudeId = tAClaude.body.data!.actor.id // claude-2
+    assert.equal(tAClaude.body.data?.channelHandle, 'claude')
+    assert.equal(tAClaude.body.data?.handleAdjusted, false)
+    assert.equal(tAClaude.body.data?.threadId, threadA)
+    assert.equal(tAClaude.body.data?.actor.channels.length, 0)
+    assert.equal(tAClaude.body.data?.actor.threads.length, 1)
+
+    // claude-3 joins ONLY Thread B -> ALSO keeps @claude!
+    const tBClaude = await api<{ actor: Actor; channelHandle: string; handleAdjusted: boolean }>(
+      srv.baseUrl,
+      '/actors/join',
+      {
+        method: 'POST',
+        body: JSON.stringify({ provider: 'claude', threadId: threadB, sessionId: 'sess-thread-b' }),
+      },
+    )
+    assert.equal(tBClaude.body.data?.channelHandle, 'claude')
+    assert.equal(tBClaude.body.data?.handleAdjusted, false)
+
+    // Precedence: @claude inside Thread A resolves ONLY to claude-2; explicit @claude-1 reaches channel claude-1!
+    const mInA = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'proj', threadId: threadA, as: 'alice', kind: 'human', body: 'Hey @claude' }),
+    })
+    assert.deepEqual(mInA.body.data?.message.mentionedActorIds, [tAClaudeId])
+
+    const mExactInA = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: 'proj',
+        threadId: threadA,
+        as: 'alice',
+        kind: 'human',
+        body: `Hey @${chClaudeId}`,
+      }),
+    })
+    assert.deepEqual(mExactInA.body.data?.message.mentionedActorIds, [chClaudeId])
+
+    // Outside Thread A (channel root), @claude resolves ONLY to channel claude-1!
+    const mRoot = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'proj', as: 'alice', kind: 'human', body: 'Root ping @claude' }),
+    })
+    assert.deepEqual(mRoot.body.data?.message.mentionedActorIds, [chClaudeId])
+
+    // Thread-scoped actor replying in its thread stays thread-only (NOT promoted to channel_members)
+    const replyFromTA = await api<{ message: Message }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'proj', threadId: threadA, actorId: tAClaudeId, body: 'Working on PKCE' }),
+    })
+    assert.equal(replyFromTA.status, 201)
+    const snapMid = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+    const tAActorMid = snapMid.body.data?.actors.find((a) => a.id === tAClaudeId)
+    assert.equal(tAActorMid?.channels.length, 0)
+    assert.equal(tAActorMid?.threads.length, 1)
+
+    // Pin title + summary on Thread A
+    const sumRes = await api<{ thread: { id: string; title: string; summary: string; status: string } }>(
+      srv.baseUrl,
+      '/threads/update',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          threadId: threadA,
+          title: 'OAuth PKCE',
+          summary: 'Decision: use PKCE. Next: ship tests.',
+          updatedBy: tAClaudeId,
+        }),
+      },
+    )
+    assert.equal(sumRes.status, 200)
+    assert.equal(sumRes.body.data?.thread.title, 'OAuth PKCE')
+    assert.equal(sumRes.body.data?.thread.status, 'open')
+
+    // Advance cursors to latest before starting live watchers
+    const latest = (await api<BoardSnapshot>(srv.baseUrl, '/snapshot')).body.data!.latestSeq
+    await api(srv.baseUrl, '/actors/cursor', {
+      method: 'POST',
+      body: JSON.stringify({ actorId: chClaudeId, cursor: latest }),
+    })
+    await api(srv.baseUrl, '/actors/cursor', {
+      method: 'POST',
+      body: JSON.stringify({ actorId: tAClaudeId, cursor: latest }),
+    })
+
+    // Start both watchers: channel claude-1 and thread-A claude-2
+    const chWatch = fetch(`${srv.baseUrl}/api/watch?actor=${chClaudeId}&debounce=0`)
+    const tAWatch = fetch(`${srv.baseUrl}/api/watch?actor=${tAClaudeId}&thread=${threadA}&debounce=0`)
+
+    const waitListening = async (id: string) => {
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline) {
+        const s = await api<BoardSnapshot>(srv.baseUrl, '/snapshot')
+        if (s.body.data?.actors.find((a) => a.id === id)?.presence === 'listening') return
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      assert.fail(`Actor ${id} did not become listening`)
+    }
+    await waitListening(chClaudeId)
+    await waitListening(tAClaudeId)
+
+    // Resolving Thread A disconnects ONLY thread-scoped claude-2, NOT channel-scoped claude-1!
+    const resolved = await api<{ thread: { status: string }; disconnectedActorIds: string[] }>(
+      srv.baseUrl,
+      '/threads/update',
+      {
+        method: 'POST',
+        body: JSON.stringify({ threadId: threadA, status: 'resolved', updatedBy: 'alice' }),
+      },
+    )
+    assert.equal(resolved.status, 200)
+    assert.equal(resolved.body.data?.thread.status, 'resolved')
+    assert.deepEqual(resolved.body.data?.disconnectedActorIds, [tAClaudeId])
+
+    const tAWatchRes = await tAWatch
+    assert.equal(tAWatchRes.status, 200)
+    const tAWatchText = await tAWatchRes.text()
+    assert.match(tAWatchText, /Thread resolved/)
+
+    // Channel claude-1 is STILL listening and wakes on channel root @all!
+    await api(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'proj', as: 'alice', kind: 'human', body: 'Still here @all' }),
+    })
+    const chWatchRes = await chWatch
+    assert.equal(chWatchRes.status, 200)
+    assert.match(await chWatchRes.text(), /Still here @all/)
+  })
 })

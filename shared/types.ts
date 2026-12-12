@@ -6,10 +6,29 @@ export type PresenceState = 'listening' | 'active' | 'idle' | 'dropped'
 
 export type ChannelKind = 'channel' | 'dm'
 
+export type ThreadStatus = 'open' | 'resolved'
+
 export type ChannelMembership = {
   channelId: string
   handle: string
   joinedAt: number
+}
+
+export type ThreadMembership = {
+  threadId: string
+  channelId: string
+  handle: string
+  joinedAt: number
+}
+
+export type ThreadMeta = {
+  id: string
+  channelId: string
+  title: string
+  summary: string
+  status: ThreadStatus
+  updatedAt: number
+  updatedBy: string
 }
 
 export type Channel = {
@@ -35,6 +54,7 @@ export type Actor = {
   cwd: string
   role: string
   channels: readonly ChannelMembership[]
+  threads: readonly ThreadMembership[]
   lastCursor: number
   presence: PresenceState
   listeningOn: readonly string[]
@@ -61,6 +81,7 @@ export type Message = {
 
 export type BoardSnapshot = {
   channels: readonly Channel[]
+  threads: readonly ThreadMeta[]
   actors: readonly Actor[]
   latestSeq: number
 }
@@ -70,6 +91,7 @@ export type BoardEvent =
   | { type: 'channel.created'; channel: Channel }
   | { type: 'channel.updated'; channel: Channel }
   | { type: 'channel.deleted'; channelId: string }
+  | { type: 'thread.updated'; thread: ThreadMeta }
   | { type: 'actor.updated'; actor: Actor }
   | { type: 'actor.disconnected'; actorId: string; reason: string }
 

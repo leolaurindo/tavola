@@ -1,4 +1,4 @@
-import type { BoardEvent, BoardSnapshot, Channel, Message } from '../../shared/types.ts'
+import type { BoardEvent, BoardSnapshot, Channel, Message, ThreadMeta, ThreadStatus } from '../../shared/types.ts'
 
 export type ServerInfo = {
   mcpPath: string
@@ -63,10 +63,25 @@ export const createClient = (baseUrl = '/api') => {
   const disconnectActors = (input: {
     actorId?: string
     channel?: string
+    threadId?: string
     all?: boolean
     leaveChannel?: boolean
+    leaveThread?: boolean
   }) =>
     request<{ disconnectedActorIds: string[] }>('/actors/disconnect', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })
+
+  const updateThread = (input: {
+    threadId: string
+    title?: string
+    summary?: string
+    status?: ThreadStatus
+    updatedBy?: string
+    disconnect?: boolean
+  }) =>
+    request<{ thread: ThreadMeta; disconnectedActorIds: string[] }>('/threads/update', {
       method: 'POST',
       body: JSON.stringify(input),
     })
@@ -110,6 +125,7 @@ export const createClient = (baseUrl = '/api') => {
     bind('channel.created')
     bind('channel.updated')
     bind('channel.deleted')
+    bind('thread.updated')
     bind('actor.updated')
     bind('actor.disconnected')
 
@@ -124,6 +140,7 @@ export const createClient = (baseUrl = '/api') => {
     updateChannel,
     deleteChannel,
     disconnectActors,
+    updateThread,
     postMessage,
     subscribe,
   }

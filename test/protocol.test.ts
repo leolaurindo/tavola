@@ -6,6 +6,7 @@ import {
   normalizeHandle,
   parseMentions,
   resolveMentionsInChannel,
+  resolveMentionsInScope,
   shouldWake,
   slugifyChannel,
 } from '../shared/protocol.ts'
@@ -78,6 +79,22 @@ describe('shared/protocol', () => {
     ])
     // Mentioning @claude-2 explicitly still targets claude-2 even if outside #auth
     assert.deepEqual(resolveMentionsInChannel(['claude-2'], authMembers, allActors), ['claude-2'])
+
+    // Scope precedence: inside a thread, thread-scoped @claude wins over channel-scoped @claude,
+    // while explicit @claude-1 still addresses the channel-scoped actor.
+    const threadMembers = [{ actorId: 'claude-2', handle: 'claude' }]
+    assert.deepEqual(
+      resolveMentionsInScope(['claude'], { threadMembers, channelMembers: authMembers, allActorIds: allActors }),
+      ['claude-2'],
+    )
+    assert.deepEqual(
+      resolveMentionsInScope(['claude-1'], { threadMembers, channelMembers: authMembers, allActorIds: allActors }),
+      ['claude-1'],
+    )
+    assert.deepEqual(
+      resolveMentionsInScope(['claude'], { threadMembers: [], channelMembers: authMembers, allActorIds: allActors }),
+      ['claude-1'],
+    )
   })
 
   it('applies actor- and channel-scoped wake rules accurately', () => {
@@ -143,6 +160,38 @@ describe('shared/protocol', () => {
     const dmMsg = sampleMessage({ channelId: dm.id, body: 'segredo técnico', mentions: [], mentionedActorIds: [] })
     assert.deepEqual(shouldWake(dmMsg, dm, 'gemini-1'), { wake: true, reason: 'dm' })
     assert.deepEqual(shouldWake(dmMsg, dm, 'gemini-2'), { wake: false, reason: null })
+
+    // Thread-scoped watch ignores channel root and other threads, wakes on target thread
+    const threadA = 'msg_thread_a'
+    const threadAMsg = sampleMessage({
+      id: 'msg_reply_a',
+      threadId: threadA,
+      mentionedActorIds: ['claude-2'],
+    })
+    const threadBMsg = sampleMessage({
+      id: 'msg_reply_b',
+      threadId: 'msg_thread_b',
+      mentionedActorIds: ['claude-2'],
+    })
+    const rootAllMsg = sampleMessage({
+      ...humanBroadcast,
+      id: 'msg_root_all',
+      threadId: null,
+    })
+    const threadAllMsg = sampleMessage({
+      ...humanBroadcast,
+      id: 'msg_thread_all',
+      threadId: threadA,
+    })
+    const threadOpts = {
+      threadFilter: threadA,
+      memberChannelIds: new Set<string>(),
+      memberThreadIds: new Set([threadA]),
+    }
+    assert.deepEqual(shouldWake(threadAMsg, auth, 'claude-2', threadOpts), { wake: true, reason: 'mention' })
+    assert.deepEqual(shouldWake(threadBMsg, auth, 'claude-2', threadOpts), { wake: false, reason: null })
+    assert.deepEqual(shouldWake(rootAllMsg, auth, 'claude-2', threadOpts), { wake: false, reason: null })
+    assert.deepEqual(shouldWake(threadAllMsg, auth, 'claude-2', threadOpts), { wake: true, reason: 'broadcast' })
   })
 
   it('formats watch notice separating context from waking messages and truncating long context', () => {

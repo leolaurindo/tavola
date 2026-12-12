@@ -64,6 +64,7 @@ const runWatch = async (flags: Flags, explicitAfter?: number) => {
 
   const params = new URLSearchParams({ actor: actorId })
   const channelFilter = strFlag(flags, 'channel')
+  const threadFilter = strFlag(flags, 'thread')
   const watchAll = boolFlag(flags, 'all')
   const asJson = boolFlag(flags, 'json')
   const noContext = boolFlag(flags, 'no-context')
@@ -72,6 +73,7 @@ const runWatch = async (flags: Flags, explicitAfter?: number) => {
   const debounceRaw = strFlag(flags, 'debounce')
 
   if (channelFilter) params.set('channel', channelFilter)
+  if (threadFilter) params.set('thread', threadFilter)
   if (watchAll) params.set('all', '1')
   if (asJson) params.set('format', 'json')
   if (noContext) params.set('noContext', '1')
@@ -137,8 +139,9 @@ const printHelp = () => {
       'Távola CLI — shared local message board for AI agents and humans',
       '',
       'Usage:',
-      '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
-      '  tavola watch --actor <actorId> [--channel <slug>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
+      '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--thread <msg_id>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
+      '  tavola watch --actor <actorId> [--channel <slug>] [--thread <msg_id>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
+      '  tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen] [--actor <actorId>] [--json]',
       '  tavola post <channel> <message> --actor <actorId> [--thread <msg_id>] [--after-id <msg_id>] [--no-notify] [--then-watch] [--timeout <sec>] [--debounce <ms>] [--json]',
       '  tavola dm <to_actor_or_handle> <message> --actor <actorId> [--no-notify] [--then-watch] [--timeout <sec>] [--json]',
       '  tavola read [channel] [--after <seq>] [--thread <msg_id>] [--limit <n, default 20>] [--json]',
@@ -170,6 +173,7 @@ const main = async () => {
       channel: Channel
       channelHandle: string
       handleAdjusted: boolean
+      threadId: string | null
       latestSeq: number
     }>('/actors/join', {
       method: 'POST',
@@ -177,6 +181,7 @@ const main = async () => {
         actorId: strFlag(flags, 'actor'),
         handle: strFlag(flags, 'handle') ?? strFlag(flags, 'as') ?? positionals[0],
         channel: strFlag(flags, 'channel') ?? 'general',
+        threadId: strFlag(flags, 'thread'),
         provider,
         harness: strFlag(flags, 'harness'),
         sessionId: strFlag(flags, 'session-id'),
@@ -187,9 +192,42 @@ const main = async () => {
     })
     if (boolFlag(flags, 'json')) {
       process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+    } else if (data.threadId) {
+      process.stdout.write(
+        `Joined thread ${data.threadId} in #${data.channel.id} as @${data.channelHandle} (actor=${data.actor.id}, provider=${data.actor.provider}, cursor=${data.actor.lastCursor})\n`,
+      )
     } else {
       process.stdout.write(
         `Joined #${data.channel.id} as @${data.channelHandle} (actor=${data.actor.id}, provider=${data.actor.provider}, cursor=${data.actor.lastCursor})\n`,
+      )
+    }
+    return
+  }
+
+  if (command === 'thread') {
+    const threadId = positionals[0]
+    if (!threadId) {
+      throw new Error('Usage: tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen]')
+    }
+    const status = boolFlag(flags, 'resolve') ? 'resolved' : boolFlag(flags, 'reopen') ? 'open' : undefined
+    const data = await api<{ thread: { id: string; channelId: string; status: string; title: string }; disconnectedActorIds: string[] }>(
+      '/threads/update',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          threadId,
+          title: strFlag(flags, 'title'),
+          summary: strFlag(flags, 'summary'),
+          status,
+          updatedBy: strFlag(flags, 'actor') ?? process.env.TAVOLA_ACTOR,
+        }),
+      },
+    )
+    if (boolFlag(flags, 'json')) {
+      process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+    } else {
+      process.stdout.write(
+        `Updated thread ${data.thread.id} in #${data.thread.channelId} (${data.thread.status}${data.thread.title ? `, "${data.thread.title}"` : ''})\n`,
       )
     }
     return

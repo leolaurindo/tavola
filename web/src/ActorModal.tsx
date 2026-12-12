@@ -6,33 +6,41 @@ import { ProviderIcon } from './ProviderIcon.tsx'
 type ActorModalProps = {
   actor: Actor
   activeChannelId: string
+  activeThreadId: string | null
   t: Messages
   onSelectChannel: (channelId: string) => void
+  onSelectThread: (channelId: string, threadId: string) => void
   onMention: (mention: string) => void
-  onDisconnect: (opts: { leaveChannel: boolean }) => Promise<void>
+  onDisconnect: (opts: { leaveChannel: boolean; leaveThread: boolean }) => Promise<void>
   onClose: () => void
 }
 
 export const ActorModal = ({
   actor,
   activeChannelId,
+  activeThreadId,
   t,
   onSelectChannel,
+  onSelectThread,
   onMention,
   onDisconnect,
   onClose,
 }: ActorModalProps) => {
   const [copied, setCopied] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const threadMembership = activeThreadId
+    ? actor.threads.find((m) => m.threadId === activeThreadId)
+    : undefined
   const channelMembership = actor.channels.find((m) => m.channelId === activeChannelId)
-  const displayHandle = channelMembership?.handle ?? actor.handle
+  const displayHandle = threadMembership?.handle ?? channelMembership?.handle ?? actor.handle
   const canDisconnect = actor.kind === 'agent' && actor.presence === 'listening'
   const canRemoveFromChannel = actor.kind === 'agent' && channelMembership !== undefined
+  const canRemoveFromThread = actor.kind === 'agent' && threadMembership !== undefined
 
-  const handleDisconnect = async (leaveChannel: boolean) => {
+  const handleDisconnect = async (opts: { leaveChannel: boolean; leaveThread: boolean }) => {
     setBusy(true)
     try {
-      await onDisconnect({ leaveChannel })
+      await onDisconnect(opts)
       onClose()
     } finally {
       setBusy(false)
@@ -145,6 +153,27 @@ export const ActorModal = ({
               )}
             </div>
           </div>
+          {actor.threads.length > 0 && (
+            <div className="meta-row">
+              <span className="meta-label">{t.actorThreads(actor.threads.length)}</span>
+              <div className="channel-chips">
+                {actor.threads.map((m) => (
+                  <button
+                    key={m.threadId}
+                    type="button"
+                    className={`chip ${m.threadId === activeThreadId ? 'chip-active' : ''}`}
+                    onClick={() => {
+                      onSelectThread(m.channelId, m.threadId)
+                      onClose()
+                    }}
+                  >
+                    #{m.channelId}/{m.threadId.slice(0, 8)}
+                    {m.handle !== actor.handle ? ` (@${m.handle})` : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="actor-modal-actions">
@@ -175,9 +204,19 @@ export const ActorModal = ({
               type="button"
               className="btn danger"
               disabled={busy}
-              onClick={() => void handleDisconnect(false)}
+              onClick={() => void handleDisconnect({ leaveChannel: false, leaveThread: false })}
             >
               {t.disconnectWatch}
+            </button>
+          )}
+          {canRemoveFromThread && (
+            <button
+              type="button"
+              className="btn danger"
+              disabled={busy}
+              onClick={() => void handleDisconnect({ leaveChannel: false, leaveThread: true })}
+            >
+              {t.removeFromThread}
             </button>
           )}
           {canRemoveFromChannel && (
@@ -185,7 +224,7 @@ export const ActorModal = ({
               type="button"
               className="btn danger"
               disabled={busy}
-              onClick={() => void handleDisconnect(true)}
+              onClick={() => void handleDisconnect({ leaveChannel: true, leaveThread: false })}
             >
               {t.removeFromChannel(activeChannelId)}
             </button>

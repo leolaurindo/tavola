@@ -10,7 +10,7 @@ import {
   parseDmActorIds,
   parseMentions,
   parseProvider,
-  resolveMentionsInChannel,
+  resolveMentionsInScope,
   slugifyChannel,
 } from '../shared/protocol.ts'
 import type {
@@ -21,6 +21,9 @@ import type {
   Message,
   ParticipantKind,
   Provider,
+  ThreadMembership,
+  ThreadMeta,
+  ThreadStatus,
 } from '../shared/types.ts'
 
 type ChannelRow = {
@@ -51,6 +54,24 @@ type ActorRow = {
 }
 
 type MemberRow = {
+  channel_id: string
+  actor_id: string
+  handle: string
+  joined_at: number
+}
+
+type ThreadRow = {
+  id: string
+  channel_id: string
+  title: string
+  summary: string
+  status: string
+  updated_at: number
+  updated_by: string
+}
+
+type ThreadMemberRow = {
+  thread_id: string
   channel_id: string
   actor_id: string
   handle: string
@@ -196,6 +217,41 @@ const migrate = (db: DatabaseSync) => {
       throw error
     }
   }
+
+  const afterV4 = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (afterV4 < 5) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS threads (
+          id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          title TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+          updated_at INTEGER NOT NULL,
+          updated_by TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_threads_channel ON threads(channel_id, updated_at);
+
+        CREATE TABLE IF NOT EXISTS thread_members (
+          thread_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          actor_id TEXT NOT NULL REFERENCES actors(id) ON DELETE CASCADE,
+          handle TEXT NOT NULL,
+          joined_at INTEGER NOT NULL,
+          PRIMARY KEY (thread_id, actor_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_thread_members_actor ON thread_members(actor_id);
+        CREATE INDEX IF NOT EXISTS idx_thread_members_channel ON thread_members(channel_id);
+      `)
+      db.exec('PRAGMA user_version = 5')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
 }
 
 const parseJsonStringArray = (raw: string): string[] => {
@@ -218,6 +274,16 @@ const toChannel = (row: ChannelRow): Channel => ({
   createdAt: row.created_at,
   lastSeq: row.last_seq ?? 0,
   messageCount: row.message_count,
+})
+
+const toThreadMeta = (row: ThreadRow): ThreadMeta => ({
+  id: row.id,
+  channelId: row.channel_id,
+  title: row.title,
+  summary: row.summary,
+  status: row.status === 'resolved' ? 'resolved' : 'open',
+  updatedAt: row.updated_at,
+  updatedBy: row.updated_by,
 })
 
 const toMessage = (row: MessageRow): Message => ({
@@ -333,6 +399,106 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     return rows.map((r) => ({ actorId: r.actor_id, handle: r.handle }))
   }
 
+  const threadMembershipsForActor = (actorId: string): ThreadMembership[] => {
+    const rows = stmt(
+      `SELECT thread_id, channel_id, actor_id, handle, joined_at
+       FROM thread_members
+       WHERE actor_id = ?
+       ORDER BY joined_at ASC`,
+    ).all(actorId) as unknown as ThreadMemberRow[]
+    return rows.map((r) => ({
+      threadId: r.thread_id,
+      channelId: r.channel_id,
+      handle: r.handle,
+      joinedAt: r.joined_at,
+    }))
+  }
+
+  const membersOfThread = (threadId: string): { actorId: string; handle: string }[] => {
+    const rows = stmt(
+      `SELECT thread_id, channel_id, actor_id, handle, joined_at
+       FROM thread_members
+       WHERE thread_id = ?
+       ORDER BY joined_at ASC`,
+    ).all(threadId) as unknown as ThreadMemberRow[]
+    return rows.map((r) => ({ actorId: r.actor_id, handle: r.handle }))
+  }
+
+  const listThreads = (channelId?: string): ThreadMeta[] => {
+    const rows = (
+      channelId
+        ? stmt(
+            `SELECT id, channel_id, title, summary, status, updated_at, updated_by
+             FROM threads WHERE channel_id = ? ORDER BY updated_at DESC`,
+          ).all(channelId)
+        : stmt(
+            `SELECT id, channel_id, title, summary, status, updated_at, updated_by
+             FROM threads ORDER BY updated_at DESC`,
+          ).all()
+    ) as unknown as ThreadRow[]
+    return rows.map(toThreadMeta)
+  }
+
+  const getThread = (threadId: string): ThreadMeta | null => {
+    const row = stmt(
+      `SELECT id, channel_id, title, summary, status, updated_at, updated_by
+       FROM threads WHERE id = ?`,
+    ).get(threadId) as unknown as ThreadRow | undefined
+    return row ? toThreadMeta(row) : null
+  }
+
+  const resolveThreadRoot = (rawThreadId: string): { rootId: string; channelId: string } | null => {
+    const row = stmt('SELECT id, channel_id, thread_id FROM messages WHERE id = ?').get(rawThreadId) as
+      | { id: string; channel_id: string; thread_id: string | null }
+      | undefined
+    if (!row) return null
+    return { rootId: row.thread_id ?? row.id, channelId: row.channel_id }
+  }
+
+  const upsertThreadMeta = (input: {
+    threadId: string
+    title?: string
+    summary?: string
+    status?: ThreadStatus
+    updatedBy?: string
+  }): ApiResult<{ thread: ThreadMeta }> => {
+    const resolved = resolveThreadRoot(input.threadId)
+    if (!resolved) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'thread_not_found',
+        error: `Thread root message ${input.threadId} not found.`,
+      }
+    }
+    const existing = getThread(resolved.rootId)
+    const nextTitle =
+      input.title !== undefined ? input.title.trim().slice(0, 120) : (existing?.title ?? '')
+    const nextSummary =
+      input.summary !== undefined ? input.summary.trim().slice(0, 4000) : (existing?.summary ?? '')
+    const nextStatus: ThreadStatus =
+      input.status === 'resolved' || input.status === 'open'
+        ? input.status
+        : (existing?.status ?? 'open')
+    const nextUpdatedBy = (input.updatedBy ?? existing?.updatedBy ?? '').trim().slice(0, 64)
+    const ts = now()
+
+    stmt(
+      `INSERT INTO threads (id, channel_id, title, summary, status, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title,
+         summary = excluded.summary,
+         status = excluded.status,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`,
+    ).run(resolved.rootId, resolved.channelId, nextTitle, nextSummary, nextStatus, ts, nextUpdatedBy)
+
+    const thread = getThread(resolved.rootId)
+    if (!thread) return { ok: false, status: 500, error: 'Failed to load updated thread.' }
+    return { ok: true, data: { thread } }
+  }
+
   const toStoredActor = (row: ActorRow): StoredActor => ({
     id: row.id,
     handle: row.handle,
@@ -344,6 +510,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     cwd: row.cwd,
     role: row.role,
     channels: membershipsForActor(row.id),
+    threads: threadMembershipsForActor(row.id),
     lastCursor: row.last_cursor,
     lastSeenAt: row.last_seen_at,
     joinedAt: row.joined_at,
@@ -428,12 +595,18 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
       return { ok: false, status: 404, code: 'channel_not_found', error: `Channel ${id} not found.` }
     }
     return tx(() => {
-      const affectedActorIds = membersOfChannel(id).map((m) => m.actorId)
+      const affected = new Set<string>(membersOfChannel(id).map((m) => m.actorId))
+      const threadMemberRows = stmt('SELECT DISTINCT actor_id FROM thread_members WHERE channel_id = ?').all(id) as {
+        actor_id: string
+      }[]
+      for (const r of threadMemberRows) affected.add(r.actor_id)
+      stmt('DELETE FROM thread_members WHERE channel_id = ?').run(id)
+      stmt('DELETE FROM threads WHERE channel_id = ?').run(id)
       stmt('DELETE FROM messages WHERE channel_id = ?').run(id)
       stmt('DELETE FROM channel_members WHERE channel_id = ?').run(id)
       stmt('DELETE FROM turn_counters WHERE scope_key LIKE ?').run(`${id}:%`)
       stmt('DELETE FROM channels WHERE id = ?').run(id)
-      return { ok: true, data: { channelId: id, affectedActorIds } }
+      return { ok: true, data: { channelId: id, affectedActorIds: [...affected] } }
     })
   }
 
@@ -519,6 +692,22 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     return { handle: `${desired}-${n}`, adjusted: true }
   }
 
+  const pickThreadHandle = (
+    threadId: string,
+    actorId: string,
+    desired: string,
+  ): { handle: string; adjusted: boolean } => {
+    const taken = new Set(
+      membersOfThread(threadId)
+        .filter((m) => m.actorId !== actorId)
+        .map((m) => m.handle),
+    )
+    if (!taken.has(desired)) return { handle: desired, adjusted: false }
+    let n = 2
+    while (taken.has(`${desired}-${n}`)) n += 1
+    return { handle: `${desired}-${n}`, adjusted: true }
+  }
+
   const ensureDmChannel = (actorA: StoredActor, actorB: StoredActor): { channel: Channel; created: boolean } => {
     const id = dmChannelId(actorA.id, actorB.id)
     const existing = getChannel(id)
@@ -538,6 +727,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     actorId?: string
     handle?: string
     channel?: string
+    threadId?: string
     kind?: ParticipantKind
     provider?: Provider
     harness?: string
@@ -551,9 +741,25 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     channelCreated: boolean
     channelHandle: string
     handleAdjusted: boolean
+    threadId: string | null
+    thread: ThreadMeta | null
   }> => {
     return tx(() => {
       const ts = now()
+      const requestedThread = input.threadId?.trim() || null
+      let resolvedThread: { rootId: string; channelId: string } | null = null
+      if (requestedThread) {
+        resolvedThread = resolveThreadRoot(requestedThread)
+        if (!resolvedThread) {
+          return {
+            ok: false,
+            status: 404,
+            code: 'thread_not_found',
+            error: `Thread ${requestedThread} not found.`,
+          }
+        }
+      }
+
       const cleanSessionId = (input.sessionId ?? '').trim().slice(0, 128)
       const requestedId = input.actorId ? normalizeHandle(input.actorId) : null
       const existing =
@@ -611,6 +817,38 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
            last_seen_at = excluded.last_seen_at`,
       ).run(actorId, desiredHandle, kind, provider, harness, sessionId, sessionName, cwd, role, initialCursor, ts, ts)
 
+      if (resolvedThread) {
+        const channel = getChannel(resolvedThread.channelId)
+        if (!channel) {
+          return { ok: false, status: 404, code: 'channel_not_found', error: `Channel ${resolvedThread.channelId} not found.` }
+        }
+        const { handle: threadHandle, adjusted: handleAdjusted } = pickThreadHandle(
+          resolvedThread.rootId,
+          actorId,
+          desiredHandle,
+        )
+        stmt(
+          `INSERT INTO thread_members (thread_id, channel_id, actor_id, handle, joined_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(thread_id, actor_id) DO UPDATE SET handle = excluded.handle`,
+        ).run(resolvedThread.rootId, channel.id, actorId, threadHandle, ts)
+
+        const actor = getActor(actorId)
+        if (!actor) return { ok: false, status: 500, error: 'Failed to load joined actor.' }
+        return {
+          ok: true,
+          data: {
+            actor,
+            channel,
+            channelCreated: false,
+            channelHandle: threadHandle,
+            handleAdjusted,
+            threadId: resolvedThread.rootId,
+            thread: getThread(resolvedThread.rootId),
+          },
+        }
+      }
+
       const channelName = (input.channel ?? 'general').trim() || 'general'
       const chResult = createChannel({ name: channelName })
       if (!chResult.ok) return chResult
@@ -639,6 +877,8 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
           channelCreated,
           channelHandle,
           handleAdjusted,
+          threadId: null,
+          thread: null,
         },
       }
     })
@@ -646,6 +886,11 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
 
   const leaveChannel = (actorId: string, channelId: string): StoredActor | null => {
     stmt('DELETE FROM channel_members WHERE actor_id = ? AND channel_id = ?').run(actorId, channelId)
+    return getActor(actorId)
+  }
+
+  const leaveThread = (actorId: string, threadId: string): StoredActor | null => {
+    stmt('DELETE FROM thread_members WHERE actor_id = ? AND thread_id = ?').run(actorId, threadId)
     return getActor(actorId)
   }
 
@@ -789,8 +1034,16 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
           return { ok: false, status: 404, code: 'channel_not_found', error: `Channel #${slug} does not exist.` }
         }
 
+        const inputThreadRoot = input.threadId
+          ? (resolveThreadRoot(input.threadId)?.rootId ?? input.threadId)
+          : null
+        const existingThreadMember = inputThreadRoot
+          ? author.threads.find((m) => m.threadId === inputThreadRoot && m.channelId === channel!.id)
+          : undefined
         const existingMember = author.channels.find((m) => m.channelId === channel!.id)
-        if (existingMember) {
+        if (existingThreadMember) {
+          authorChannelHandle = existingThreadMember.handle
+        } else if (existingMember) {
           authorChannelHandle = existingMember.handle
         } else {
           const picked = pickChannelHandle(channel.id, author.id, author.handle)
@@ -884,10 +1137,11 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
               .filter((a): a is StoredActor => a !== null)
               .map((a) => ({ actorId: a.id, handle: a.handle }))
           : membersOfChannel(channel.id)
+      const threadMembers = resolvedThreadId ? membersOfThread(resolvedThreadId) : []
       const mentionedActorIds =
         !notify || loopSuppressed
           ? []
-          : resolveMentionsInChannel(mentions, channelMembers, allActorIds)
+          : resolveMentionsInScope(mentions, { threadMembers, channelMembers, allActorIds })
 
       const inserted = stmt(
         `INSERT INTO messages (
@@ -1003,11 +1257,16 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     createChannel,
     updateChannel,
     deleteChannel,
+    listThreads,
+    getThread,
+    upsertThreadMeta,
+    membersOfThread,
     listActors,
     getActor,
     membersOfChannel,
     joinActor,
     leaveChannel,
+    leaveThread,
     touchActor,
     advanceCursor,
     postMessage,
