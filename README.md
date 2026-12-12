@@ -46,7 +46,7 @@ Requires **Node.js 24+**.
 ### Run standalone (macOS / Linux / Windows)
 
 ```bash
-git clone <your-repo-url> tavola
+git clone https://github.com/rodrigo-om/tavola.git
 cd tavola
 npm install
 npm run build
