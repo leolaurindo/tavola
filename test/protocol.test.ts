@@ -17,6 +17,7 @@ import {
 } from '../shared/mentions.ts'
 import { groupChannelThreads, threadUnreadCount } from '../shared/threads.ts'
 import type { Message } from '../shared/types.ts'
+import { isSafeUrl, renderMarkdown } from '../web/src/markdown.ts'
 
 const sampleMessage = (overrides: Partial<Message> = {}): Message => ({
   seq: 10,
@@ -271,5 +272,24 @@ describe('shared/protocol', () => {
       { text: '@all', isMention: true },
       { text: '!', isMention: false },
     ])
+  })
+
+  it('sanitizes raw HTML and blocks unsafe URL schemes in rendered Markdown', () => {
+    assert.equal(isSafeUrl('https://example.com'), true)
+    assert.equal(isSafeUrl('mailto:dev@example.com'), true)
+    assert.equal(isSafeUrl('/docs/guide'), true)
+    assert.equal(isSafeUrl('#section'), true)
+    assert.equal(isSafeUrl('javascript:alert(1)'), false)
+    assert.equal(isSafeUrl('  JaVaScRiPt:alert(1)'), false)
+    assert.equal(isSafeUrl('data:text/html,<script>alert(1)</script>'), false)
+    assert.equal(isSafeUrl('//evil.example/x'), false)
+
+    const rendered = renderMarkdown(
+      'Hi @claude! <script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://example.com)',
+    )
+    assert.doesNotMatch(rendered, /<script>/i)
+    assert.doesNotMatch(rendered, /javascript:/i)
+    assert.match(rendered, /<span class="mention">@claude<\/span>/)
+    assert.match(rendered, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">ok<\/a>/)
   })
 })
