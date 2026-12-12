@@ -81,6 +81,7 @@ export const App = () => {
   const [savingThread, setSavingThread] = useState(false)
   const [showChannelModal, setShowChannelModal] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [rosterScope, setRosterScope] = useState<'channel' | 'all'>('channel')
   const [inspectedActorId, setInspectedActorId] = useState<string | null>(null)
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, number>>(() =>
@@ -700,6 +701,7 @@ export const App = () => {
       setNewChannelName('')
       setAddingChannel(false)
       setActiveChannelId(res.channel.id)
+      setMobileNavOpen(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -720,9 +722,23 @@ export const App = () => {
     setLocale((prev) => (prev === 'en' ? 'pt-BR' : 'en'))
   }
 
+  const selectChannel = (channelId: string) => {
+    setActiveChannelId(channelId)
+    setMobileNavOpen(false)
+  }
+
+  const hasAnyOtherUnread = channels.some((ch) => channelUnread(ch).isUnread)
+
   return (
     <div className="layout">
-      <aside className="sidebar">
+      {mobileNavOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+      <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="brand">
           <div className="brand-title">
             <TavolaLogo size={22} />
@@ -738,6 +754,14 @@ export const App = () => {
             </button>
             <button type="button" className="btn ghost" onClick={cycleTheme} title={t.toggleTheme}>
               {theme === 'system' ? t.themeAuto : theme === 'dark' ? t.themeDark : t.themeLight}
+            </button>
+            <button
+              type="button"
+              className="btn ghost mobile-close-btn"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label={t.closeMenu}
+            >
+              ✕
             </button>
           </div>
         </div>
@@ -777,7 +801,7 @@ export const App = () => {
                 key={ch.id}
                 type="button"
                 className={`nav-item ${activeChannelId === ch.id ? 'active' : ''} ${u.isUnread ? 'unread' : ''}`}
-                onClick={() => setActiveChannelId(ch.id)}
+                onClick={() => selectChannel(ch.id)}
               >
                 <span className="nav-label"># {ch.name}</span>
                 {u.isUnread ? (
@@ -804,7 +828,7 @@ export const App = () => {
                     key={ch.id}
                     type="button"
                     className={`nav-item archived-item ${activeChannelId === ch.id ? 'active' : ''}`}
-                    onClick={() => setActiveChannelId(ch.id)}
+                    onClick={() => selectChannel(ch.id)}
                   >
                     <span className="nav-label"># {ch.name}</span>
                     {ch.messageCount > 0 && <span className="badge">{ch.messageCount}</span>}
@@ -897,7 +921,10 @@ export const App = () => {
                   key={actor.id}
                   type="button"
                   className="participant-row"
-                  onClick={() => setInspectedActorId(actor.id)}
+                  onClick={() => {
+                    setInspectedActorId(actor.id)
+                    setMobileNavOpen(false)
+                  }}
                   title={t.clickToInspect}
                 >
                   <div className="participant-left">
@@ -931,6 +958,7 @@ export const App = () => {
             onClick={() => {
               setConnectThreadId(null)
               setShowConnect(true)
+              setMobileNavOpen(false)
             }}
           >
             {t.connectAgentBtn}
@@ -941,6 +969,15 @@ export const App = () => {
       <main className="main">
         <header className="topbar">
           <div className="topbar-title">
+            <button
+              type="button"
+              className="btn ghost mobile-menu-btn"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label={t.openMenu}
+            >
+              ☰
+              {hasAnyOtherUnread && <span className="mobile-menu-dot" />}
+            </button>
             <h1>
               {activeChannel
                 ? activeChannel.kind === 'dm'
@@ -976,8 +1013,8 @@ export const App = () => {
                     : t.alertsOff}
               </button>
             )}
-            <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              {t.youPrefix}
+            <label className="you-handle-label">
+              <span className="you-label-prefix">{t.youPrefix}</span>
               <input
                 className="handle-input"
                 value={myHandle}
