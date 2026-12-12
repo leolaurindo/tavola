@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .bg { fill: #151821; stroke: #272c3a; }
+    .ring { stroke: #7c9cff; }
+    .core { fill: #eef0f4; }
+    .seat { stroke: #151821; }
+    .s1 { fill: #e07a5f; }
+    .s2 { fill: #34d399; }
+    .s3 { fill: #60a5fa; }
+    @media (prefers-color-scheme: light) {
+      .bg { fill: #ffffff; stroke: #e2e6ee; }
+      .ring { stroke: #3b63f6; }
+      .core { fill: #141821; }
+      .seat { stroke: #ffffff; }
+      .s1 { fill: #c95b3c; }
+      .s2 { fill: #059669; }
+      .s3 { fill: #2563eb; }
+    }
+  </style>
+  <rect class="bg" x="1" y="1" width="62" height="62" rx="16" stroke-width="2" />
+  <circle class="ring" cx="32" cy="33" r="13.5" stroke-width="4" />
+  <circle class="core" cx="32" cy="33" r="4.5" />
+  <circle class="seat s1" cx="32" cy="13.5" r="6" stroke-width="2.5" />
+  <circle class="seat s2" cx="48.9" cy="42.8" r="6" stroke-width="2.5" />
+  <circle class="seat s3" cx="15.1" cy="42.8" r="6" stroke-width="2.5" />
+</svg>

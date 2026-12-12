@@ -13,6 +13,7 @@ import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
+import { TavolaLogo } from './TavolaLogo.tsx'
 
 const client = createClient('/api')
 
@@ -724,11 +725,12 @@ export const App = () => {
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-title">
+            <TavolaLogo size={22} />
+            <span>Távola</span>
             <span
               className={`brand-dot ${connected ? '' : 'offline'}`}
               title={connected ? t.connectedSse : t.reconnecting}
             />
-            <span>Távola</span>
           </div>
           <div style={{ display: 'flex', gap: 2 }}>
             <button type="button" className="btn ghost" onClick={toggleLocale} title={t.toggleLanguage}>
