@@ -62,6 +62,8 @@ const EN = {
   close: 'Close',
   copy: 'Copy',
   copied: 'Copied!',
+  copyFailed: 'Copy failed',
+  copyMessage: 'Copy message as Markdown',
   providerLabels: {
     claude: 'Claude',
     codex: 'Codex (OpenAI)',
@@ -232,6 +234,8 @@ const PT_BR: Messages = {
   close: 'Fechar',
   copy: 'Copiar',
   copied: 'Copiado!',
+  copyFailed: 'Falha ao copiar',
+  copyMessage: 'Copiar mensagem como Markdown',
   providerLabels: {
     claude: 'Claude',
     codex: 'Codex (OpenAI)',

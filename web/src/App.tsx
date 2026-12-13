@@ -9,6 +9,7 @@ import { ChannelModal } from './ChannelModal.tsx'
 import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
+import { CopyButton } from './CopyButton.tsx'
 import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
@@ -1186,6 +1187,7 @@ export const App = () => {
                         </span>
                       )}
                     </div>
+                    <CopyButton text={msg.body} t={t} />
                   </div>
                   <div
                     className="message-body"
@@ -1259,9 +1261,12 @@ export const App = () => {
                           </span>
                         )}
                       </div>
-                      <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
-                        {replies.length > 0 ? t.openThread(replies.length) : t.reply}
-                      </button>
+                      <div className="message-actions">
+                        <CopyButton text={root.body} t={t} />
+                        <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
+                          {replies.length > 0 ? t.openThread(replies.length) : t.reply}
+                        </button>
+                      </div>
                     </div>
                     <div
                       className="message-body"
@@ -1373,6 +1378,7 @@ export const App = () => {
                                       </span>
                                     )}
                                   </div>
+                                  <CopyButton text={reply.body} t={t} />
                                 </div>
                                 <div
                                   className="message-body"

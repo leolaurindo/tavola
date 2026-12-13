@@ -950,6 +950,38 @@ body,
   gap: 8px;
 }
 
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.copy-btn {
+  opacity: 0;
+  padding: 4px;
+  transition: opacity 120ms ease;
+}
+
+.btn.copy-btn.copied {
+  color: var(--accent);
+}
+
+.btn.copy-btn.failed {
+  color: var(--provider-human);
+}
+
+.message:hover .copy-btn,
+.message:focus-within .copy-btn,
+.copy-btn.visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .copy-btn {
+    opacity: 1;
+  }
+}
+
 .message-author {
   display: flex;
   align-items: center;
