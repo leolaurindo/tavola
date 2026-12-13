@@ -838,6 +838,38 @@ body,
   cursor: pointer;
 }
 
+.thread-footer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.thread-footer-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.chat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  align-self: center;
+}
+
+.icon-action {
+  padding: 4px;
+}
+
+.btn.icon-action.copied,
+.thread-footer-btn.copied {
+  color: var(--accent);
+}
+
+.btn.icon-action.failed,
+.thread-footer-btn.failed {
+  color: var(--provider-human);
+}
+
 .thread-footer-btn:hover {
   color: var(--text);
   background: var(--bg-hover);

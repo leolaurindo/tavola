@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import type { Messages } from './i18n.ts'
+import { CheckIcon, CopyIcon, FailIcon } from './icons.tsx'
 
 type CopyButtonProps = {
-  text: string
+  /** Text to copy, or a loader for content that must be fetched first (e.g. a full thread). */
+  text: string | (() => Promise<string>)
   t: Messages
+  /** Tooltip / accessible name while idle. Defaults to "Copy message as Markdown". */
+  title?: string
+  /** Optional visible label next to the icon. Icon-only when omitted. */
+  children?: ReactNode
+  /** `message` hides the button until the message is hovered; `inline` is always visible. */
+  variant?: 'message' | 'inline'
+  /** Base button classes; defaults to the ghost button style. */
+  buttonClass?: string
 }
 
-const writeClipboard = async (text: string): Promise<void> => {
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  // Fallback for non-secure origins (e.g. the daemon reached over a LAN IP).
+const legacyCopy = (text: string): void => {
   const ta = document.createElement('textarea')
   ta.value = text
   ta.setAttribute('readonly', '')
@@ -26,40 +32,41 @@ const writeClipboard = async (text: string): Promise<void> => {
   }
 }
 
-const iconProps = {
-  width: 14,
-  height: 14,
-  viewBox: '0 0 24 24',
-  fill: 'none',
-  stroke: 'currentColor',
-  strokeWidth: 2,
-  strokeLinecap: 'round' as const,
-  strokeLinejoin: 'round' as const,
-  'aria-hidden': true,
+const writeClipboard = async (source: string | (() => Promise<string>)): Promise<void> => {
+  const modern = Boolean(navigator.clipboard && window.isSecureContext)
+  if (typeof source === 'string') {
+    if (modern) await navigator.clipboard.writeText(source)
+    else legacyCopy(source)
+    return
+  }
+  // Pass the pending text straight to the clipboard so the click's user activation is kept
+  // while the content is still being fetched (required by Safari, harmless elsewhere).
+  const pendingText = source()
+  if (modern && typeof ClipboardItem !== 'undefined') {
+    const pendingBlob = pendingText.then((text) => new Blob([text], { type: 'text/plain' }))
+    pendingBlob.catch(() => {}) // Rejection is surfaced via `pendingText` below.
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': pendingBlob })])
+      return
+    } catch {
+      // Clipboard refused the deferred item; retry with plain text below.
+    }
+  }
+  const text = await pendingText
+  if (modern) await navigator.clipboard.writeText(text)
+  else legacyCopy(text)
 }
 
-const CopyIcon = () => (
-  <svg {...iconProps}>
-    <rect x="9" y="9" width="12" height="12" rx="2" />
-    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-  </svg>
-)
-
-const CheckIcon = () => (
-  <svg {...iconProps}>
-    <path d="M20 6 9 17l-5-5" />
-  </svg>
-)
-
-const FailIcon = () => (
-  <svg {...iconProps}>
-    <path d="M18 6 6 18M6 6l12 12" />
-  </svg>
-)
-
-/** Copies a message's raw Markdown body to the clipboard. */
-export const CopyButton = ({ text, t }: CopyButtonProps) => {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+/** Copies Markdown to the clipboard, showing a check (or cross) for 1.5s. */
+export const CopyButton = ({
+  text,
+  t,
+  title,
+  children,
+  variant = 'message',
+  buttonClass = 'btn ghost',
+}: CopyButtonProps) => {
+  const [state, setState] = useState<'idle' | 'busy' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(
@@ -70,6 +77,8 @@ export const CopyButton = ({ text, t }: CopyButtonProps) => {
   )
 
   const handleCopy = async () => {
+    if (state === 'busy') return
+    setState('busy')
     try {
       await writeClipboard(text)
       setState('copied')
@@ -80,17 +89,21 @@ export const CopyButton = ({ text, t }: CopyButtonProps) => {
     timer.current = setTimeout(() => setState('idle'), 1500)
   }
 
-  const label = state === 'copied' ? t.copied : state === 'failed' ? t.copyFailed : t.copyMessage
+  const idleTitle = title ?? t.copyMessage
+  const label = state === 'copied' ? t.copied : state === 'failed' ? t.copyFailed : idleTitle
+  const variantClass = variant === 'message' ? 'copy-btn' : 'icon-action'
 
   return (
     <button
       type="button"
-      className={`btn ghost copy-btn ${state !== 'idle' ? `visible ${state}` : ''}`}
+      className={`${buttonClass} ${variantClass} ${state !== 'idle' ? `visible ${state}` : ''}`}
       onClick={() => void handleCopy()}
       title={label}
-      aria-label={label}
+      aria-label={children ? undefined : label}
+      disabled={state === 'busy'}
     >
       {state === 'copied' ? <CheckIcon /> : state === 'failed' ? <FailIcon /> : <CopyIcon />}
+      {children && <span>{state === 'copied' ? t.copied : children}</span>}
     </button>
   )
 }
