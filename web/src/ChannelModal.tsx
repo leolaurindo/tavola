@@ -4,23 +4,55 @@ import type { Messages } from './i18n.ts'
 
 type ChannelModalProps = {
   channel: Channel
+  globalMaxAgentTurns: number
   t: Messages
-  onUpdate: (input: { name?: string; description?: string; archived?: boolean }) => Promise<void>
+  onUpdate: (input: {
+    name?: string
+    description?: string
+    archived?: boolean
+    maxAgentTurns?: number | null
+  }) => Promise<void>
   onDelete: () => Promise<void>
   onClose: () => void
 }
 
-export const ChannelModal = ({ channel, t, onUpdate, onDelete, onClose }: ChannelModalProps) => {
+const CHANNEL_PRESETS = [2, 4, 8, 12, 0] as const
+
+export const ChannelModal = ({
+  channel,
+  globalMaxAgentTurns,
+  t,
+  onUpdate,
+  onDelete,
+  onClose,
+}: ChannelModalProps) => {
   const [name, setName] = useState(channel.name)
   const [description, setDescription] = useState(channel.description)
+  const [turnsDraft, setTurnsDraft] = useState(
+    channel.maxAgentTurns === null ? '' : String(channel.maxAgentTurns),
+  )
   const [busy, setBusy] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const isGeneral = channel.id === 'general'
 
+  const trimmedTurns = turnsDraft.trim()
+  const parsedTurns = trimmedTurns === '' ? null : Number.parseInt(trimmedTurns, 10)
+  const turnsValid =
+    parsedTurns === null ||
+    (Number.isFinite(parsedTurns) &&
+      String(parsedTurns) === trimmedTurns &&
+      parsedTurns >= 0 &&
+      parsedTurns <= 1000)
+
   const handleSave = async () => {
+    if (!turnsValid) return
     setBusy(true)
     try {
-      await onUpdate({ name: name.trim() || channel.name, description })
+      await onUpdate({
+        name: name.trim() || channel.name,
+        description,
+        maxAgentTurns: parsedTurns,
+      })
       onClose()
     } finally {
       setBusy(false)
@@ -81,8 +113,41 @@ export const ChannelModal = ({ channel, t, onUpdate, onDelete, onClose }: Channe
             />
           </label>
 
+          <label className="form-field">
+            <span>{t.channelMaxTurnsLabel}</span>
+            <p className="field-hint">{t.channelMaxTurnsHint}</p>
+            <div className="preset-row">
+              <button
+                type="button"
+                className={`btn preset-chip ${parsedTurns === null ? 'active' : ''}`}
+                onClick={() => setTurnsDraft('')}
+              >
+                {t.inheritGlobal(globalMaxAgentTurns)}
+              </button>
+              {CHANNEL_PRESETS.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`btn preset-chip ${turnsValid && parsedTurns === n ? 'active' : ''}`}
+                  onClick={() => setTurnsDraft(String(n))}
+                >
+                  {n === 0 ? t.unlimitedTurns : n}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              min={0}
+              max={1000}
+              step={1}
+              value={turnsDraft}
+              onChange={(e) => setTurnsDraft(e.target.value)}
+              placeholder={t.inheritGlobal(globalMaxAgentTurns)}
+            />
+          </label>
+
           <div className="actor-modal-actions">
-            <button type="submit" className="btn primary" disabled={busy}>
+            <button type="submit" className="btn primary" disabled={busy || !turnsValid}>
               {t.saveChanges}
             </button>
             {!isGeneral && (

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { exportFilename, exportToMarkdown } from '../../shared/export.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import { groupChannelThreads, threadUnreadCount } from '../../shared/threads.ts'
-import type { Actor, BoardEvent, Channel, Message, Provider, ThreadMeta } from '../../shared/types.ts'
+import type { Actor, BoardEvent, BoardSettings, Channel, Message, Provider, ThreadMeta } from '../../shared/types.ts'
 import { ActorModal } from './ActorModal.tsx'
 import { createClient } from './api.ts'
 import type { ServerInfo } from './api.ts'
@@ -17,6 +17,7 @@ import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
+import { SettingsModal } from './SettingsModal.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
 import { ThreadMenu } from './ThreadMenu.tsx'
 
@@ -91,6 +92,12 @@ export const App = () => {
   const [exporting, setExporting] = useState(false)
   const [largeCopyChars, setLargeCopyChars] = useState<number | null>(null)
   const [showChannelModal, setShowChannelModal] = useState(false)
+  const [showSettingsModal, setShowSettingsModal] = useState(false)
+  const [settings, setSettings] = useState<BoardSettings>({
+    maxAgentTurns: 4,
+    source: 'default',
+    defaultMaxAgentTurns: 4,
+  })
   const [showArchived, setShowArchived] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [rosterScope, setRosterScope] = useState<'channel' | 'all'>('channel')
@@ -190,6 +197,14 @@ export const App = () => {
   useEffect(() => {
     let cancelled = false
     client
+      .getSettings()
+      .then((res) => {
+        if (!cancelled) setSettings(res.settings)
+      })
+      .catch(() => {
+        // Fallback to serverInfo / default settings.
+      })
+    client
       .getInfo()
       .then((info) => {
         if (cancelled) return
@@ -224,6 +239,10 @@ export const App = () => {
 
     const unsubscribe = client.subscribe(
       (event: BoardEvent) => {
+        if (event.type === 'settings.updated') {
+          setSettings(event.settings)
+          return
+        }
         if (event.type === 'channel.created') {
           setChannels((prev) => {
             if (prev.some((c) => c.id === event.channel.id)) return prev
@@ -842,6 +861,15 @@ export const App = () => {
             />
           </div>
           <div style={{ display: 'flex', gap: 2 }}>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setShowSettingsModal(true)}
+              title={t.tableSettingsTitle}
+              aria-label={t.tableSettings}
+            >
+              ⚙
+            </button>
             <button type="button" className="btn ghost" onClick={toggleLocale} title={t.toggleLanguage}>
               {locale === 'en' ? 'EN' : 'PT'}
             </button>
@@ -1091,6 +1119,16 @@ export const App = () => {
               </button>
             </span>
             {activeChannel?.archived && <span className="msg-flag">{t.archivedTag}</span>}
+            {activeChannel?.kind === 'channel' && activeChannel.maxAgentTurns !== null && (
+              <button
+                type="button"
+                className="msg-flag turns-badge"
+                onClick={() => setShowChannelModal(true)}
+                title={t.turnsBadgeTitle}
+              >
+                {t.turnsBadge(activeChannel.maxAgentTurns)}
+              </button>
+            )}
             {activeChannel?.description && <span className="topbar-desc">{activeChannel.description}</span>}
           </div>
           <div className="topbar-actions">
@@ -1656,6 +1694,7 @@ export const App = () => {
       {showChannelModal && activeChannel && activeChannel.kind === 'channel' && (
         <ChannelModal
           channel={activeChannel}
+          globalMaxAgentTurns={settings.maxAgentTurns}
           t={t}
           onUpdate={async (input) => {
             try {
@@ -1675,6 +1714,23 @@ export const App = () => {
             }
           }}
           onClose={() => setShowChannelModal(false)}
+        />
+      )}
+
+      {showSettingsModal && (
+        <SettingsModal
+          settings={settings}
+          t={t}
+          onUpdate={async (maxAgentTurns) => {
+            try {
+              const res = await client.updateSettings({ maxAgentTurns })
+              setSettings(res.settings)
+              setError(null)
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err))
+            }
+          }}
+          onClose={() => setShowSettingsModal(false)}
         />
       )}
 

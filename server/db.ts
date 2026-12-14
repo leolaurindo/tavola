@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { SQLInputValue, StatementSync } from 'node:sqlite'
 import {
@@ -16,11 +16,13 @@ import {
 import type {
   Actor,
   ApiResult,
+  BoardSettings,
   Channel,
   ChannelMembership,
   Message,
   ParticipantKind,
   Provider,
+  SettingsSource,
   ThreadMembership,
   ThreadMeta,
   ThreadStatus,
@@ -33,6 +35,7 @@ type ChannelRow = {
   description: string
   dm_actor_ids: string
   archived: number
+  max_agent_turns: number | null
   created_at: number
   last_seq: number | null
   message_count: number
@@ -96,6 +99,7 @@ type MessageRow = {
 }
 
 const DEFAULT_MAX_AGENT_TURNS = 4
+const MAX_ALLOWED_AGENT_TURNS = 1000
 
 const BASELINE_V2_SCHEMA = `
 CREATE TABLE IF NOT EXISTS channels (
@@ -252,6 +256,28 @@ const migrate = (db: DatabaseSync) => {
       throw error
     }
   }
+
+  const afterV5 = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (afterV5 < 6) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+      if (!hasColumn(db, 'channels', 'max_agent_turns')) {
+        db.exec('ALTER TABLE channels ADD COLUMN max_agent_turns INTEGER')
+      }
+      db.exec('PRAGMA user_version = 6')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
 }
 
 const parseJsonStringArray = (raw: string): string[] => {
@@ -271,6 +297,10 @@ const toChannel = (row: ChannelRow): Channel => ({
   description: row.description,
   dmActorIds: parseJsonStringArray(row.dm_actor_ids),
   archived: row.archived !== 0,
+  maxAgentTurns:
+    typeof row.max_agent_turns === 'number' && Number.isFinite(row.max_agent_turns)
+      ? row.max_agent_turns
+      : null,
   createdAt: row.created_at,
   lastSeq: row.last_seq ?? 0,
   messageCount: row.message_count,
@@ -303,16 +333,48 @@ const toMessage = (row: MessageRow): Message => ({
   createdAt: row.created_at,
 })
 
-const parseMaxTurns = (override?: number): number => {
-  if (override !== undefined && Number.isFinite(override) && override >= 0) {
-    return Math.floor(override)
+const validateTurnsValue = (value: number): number | null => {
+  if (!Number.isFinite(value) || !Number.isInteger(value)) return null
+  if (value < 0 || value > MAX_ALLOWED_AGENT_TURNS) return null
+  return value
+}
+
+const readConfigFileMaxTurns = (dbPath: string, explicitConfigPath?: string): number | null => {
+  const candidate =
+    explicitConfigPath ??
+    process.env.TAVOLA_CONFIG ??
+    (dbPath !== ':memory:' ? join(dirname(dbPath), 'config.json') : null)
+  if (!candidate || !existsSync(candidate)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(candidate, 'utf8')) as { maxAgentTurns?: unknown }
+    if (typeof parsed.maxAgentTurns === 'number') {
+      return validateTurnsValue(parsed.maxAgentTurns)
+    }
+  } catch {
+    // Ignore malformed optional config.json rather than crashing startup.
+  }
+  return null
+}
+
+const resolveFallbackMaxTurns = (
+  dbPath: string,
+  options: StoreOptions,
+): { value: number; source: Exclude<SettingsSource, 'db'> } => {
+  if (options.maxAgentTurns !== undefined && Number.isFinite(options.maxAgentTurns) && options.maxAgentTurns >= 0) {
+    return { value: Math.min(Math.floor(options.maxAgentTurns), MAX_ALLOWED_AGENT_TURNS), source: 'config' }
   }
   const envVal = process.env.TAVOLA_MAX_AGENT_TURNS
   if (envVal !== undefined && envVal.trim() !== '') {
     const parsed = Number.parseInt(envVal, 10)
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return { value: Math.min(parsed, MAX_ALLOWED_AGENT_TURNS), source: 'env' }
+    }
   }
-  return DEFAULT_MAX_AGENT_TURNS
+  const fromFile = readConfigFileMaxTurns(dbPath, options.configPath)
+  if (fromFile !== null) {
+    return { value: fromFile, source: 'config' }
+  }
+  return { value: DEFAULT_MAX_AGENT_TURNS, source: 'default' }
 }
 
 export type StoredActor = Omit<Actor, 'presence' | 'listeningOn'>
@@ -320,13 +382,14 @@ export type StoredActor = Omit<Actor, 'presence' | 'listeningOn'>
 export type StoreOptions = {
   now?: () => number
   maxAgentTurns?: number
+  configPath?: string
 }
 
 export type Store = ReturnType<typeof openStore>
 
 export const openStore = (dbPath: string, options: StoreOptions = {}) => {
   const now = options.now ?? Date.now
-  const maxAgentTurns = parseMaxTurns(options.maxAgentTurns)
+  const fallbackTurns = resolveFallbackMaxTurns(dbPath, options)
 
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true })
@@ -516,9 +579,57 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     joinedAt: row.joined_at,
   })
 
+  const getSettings = (): BoardSettings => {
+    const row = stmt('SELECT value FROM settings WHERE key = ?').get('max_agent_turns') as
+      | { value: string }
+      | undefined
+    if (row) {
+      const parsed = Number.parseInt(row.value, 10)
+      const valid = validateTurnsValue(parsed)
+      if (valid !== null) {
+        return {
+          maxAgentTurns: valid,
+          source: 'db',
+          defaultMaxAgentTurns: fallbackTurns.value,
+        }
+      }
+    }
+    return {
+      maxAgentTurns: fallbackTurns.value,
+      source: fallbackTurns.source,
+      defaultMaxAgentTurns: fallbackTurns.value,
+    }
+  }
+
+  const updateSettings = (input: {
+    maxAgentTurns?: number | null
+  }): ApiResult<{ settings: BoardSettings }> => {
+    if (input.maxAgentTurns === null) {
+      stmt('DELETE FROM settings WHERE key = ?').run('max_agent_turns')
+      return { ok: true, data: { settings: getSettings() } }
+    }
+    if (input.maxAgentTurns !== undefined) {
+      const valid = validateTurnsValue(input.maxAgentTurns)
+      if (valid === null) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'invalid_max_agent_turns',
+          error: `maxAgentTurns must be an integer between 0 (unlimited) and ${MAX_ALLOWED_AGENT_TURNS}.`,
+        }
+      }
+      stmt(
+        `INSERT INTO settings (key, value, updated_at)
+         VALUES ('max_agent_turns', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(String(valid), now())
+    }
+    return { ok: true, data: { settings: getSettings() } }
+  }
+
   const listChannels = (): Channel[] => {
     const rows = stmt(
-      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.archived, c.created_at,
+      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.archived, c.max_agent_turns, c.created_at,
               MAX(m.seq) AS last_seq, COUNT(m.seq) AS message_count
        FROM channels c
        LEFT JOIN messages m ON m.channel_id = c.id
@@ -534,7 +645,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
 
   const getChannel = (id: string): Channel | null => {
     const row = stmt(
-      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.archived, c.created_at,
+      `SELECT c.id, c.name, c.kind, c.description, c.dm_actor_ids, c.archived, c.max_agent_turns, c.created_at,
               MAX(m.seq) AS last_seq, COUNT(m.seq) AS message_count
        FROM channels c
        LEFT JOIN messages m ON m.channel_id = c.id
@@ -549,6 +660,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     name?: string
     description?: string
     archived?: boolean
+    maxAgentTurns?: number | null
   }): ApiResult<{ channel: Channel }> => {
     const existing = getChannel(input.id)
     if (!existing) {
@@ -562,6 +674,21 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
         error: 'The #general channel cannot be archived.',
       }
     }
+    let nextMaxTurns: number | null = existing.maxAgentTurns
+    if (input.maxAgentTurns === null) {
+      nextMaxTurns = null
+    } else if (input.maxAgentTurns !== undefined) {
+      const valid = validateTurnsValue(input.maxAgentTurns)
+      if (valid === null) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'invalid_max_agent_turns',
+          error: `maxAgentTurns must be an integer between 0 (unlimited) and ${MAX_ALLOWED_AGENT_TURNS}.`,
+        }
+      }
+      nextMaxTurns = valid
+    }
     const nextName =
       input.name !== undefined && input.name.trim() !== ''
         ? input.name.trim().slice(0, 48)
@@ -570,10 +697,11 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
       input.description !== undefined ? input.description.trim().slice(0, 240) : existing.description
     const nextArchived = input.archived !== undefined ? input.archived : existing.archived
 
-    stmt('UPDATE channels SET name = ?, description = ?, archived = ? WHERE id = ?').run(
+    stmt('UPDATE channels SET name = ?, description = ?, archived = ?, max_agent_turns = ? WHERE id = ?').run(
       nextName,
       nextDescription,
       nextArchived ? 1 : 0,
+      nextMaxTurns,
       existing.id,
     )
     const updated = getChannel(existing.id)
@@ -1100,6 +1228,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
 
       // Anti-loop tracking per (channel, threadId ?? 'root'): any human message resets the counter.
       const scopeKey = `${channel.id}:${resolvedThreadId ?? 'root'}`
+      const effectiveMaxTurns = channel.maxAgentTurns ?? getSettings().maxAgentTurns
       const createdAt = now()
       let agentTurnCount = 0
       let loopSuppressed = false
@@ -1122,7 +1251,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
              consecutive_agent_turns = excluded.consecutive_agent_turns,
              updated_at = excluded.updated_at`,
         ).run(scopeKey, agentTurnCount, createdAt)
-        if (maxAgentTurns > 0 && agentTurnCount >= maxAgentTurns) {
+        if (effectiveMaxTurns > 0 && agentTurnCount >= effectiveMaxTurns) {
           loopSuppressed = true
         }
       }
@@ -1194,7 +1323,7 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
           actor: author,
           loopSuppressed,
           agentTurnCount,
-          maxAgentTurns,
+          maxAgentTurns: effectiveMaxTurns,
         },
       }
     })
@@ -1272,7 +1401,11 @@ export const openStore = (dbPath: string, options: StoreOptions = {}) => {
     postMessage,
     readMessages,
     latestSeq,
-    maxAgentTurns,
+    getSettings,
+    updateSettings,
+    get maxAgentTurns() {
+      return getSettings().maxAgentTurns
+    },
     close,
   }
 }

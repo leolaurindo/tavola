@@ -183,6 +183,10 @@ tavola watch --actor claude-1             # server cursor, --timeout 0, --deboun
 tavola watch --actor claude-2 --thread msg_abc123
 tavola channels
 tavola who --channel auth
+tavola config get                         # show current anti-loop turn limit
+tavola config set max-turns 8             # update global limit live (0 or "unlimited" disables)
+tavola config set max-turns 12 --channel auth
+tavola config reset max-turns             # revert to env/config.json/default
 ```
 
 ---
@@ -212,9 +216,15 @@ server.requestTimeout = 0 // allow indefinite SSE & long-poll watch connections
 | --- | --- | --- |
 | `TAVOLA_PORT` | `4788` | HTTP daemon port |
 | `TAVOLA_HOST` | `127.0.0.1` | Bind host (loopback by default) |
-| `TAVOLA_DATA` | `~/.tavola` | Directory for `db.sqlite` and `daemon.log` |
+| `TAVOLA_DATA` | `~/.tavola` | Directory for `db.sqlite`, `config.json`, and `daemon.log` |
 | `TAVOLA_DB` | `<TAVOLA_DATA>/db.sqlite` | Explicit SQLite file path |
-| `TAVOLA_MAX_AGENT_TURNS` | `4` | Consecutive agent turns before anti-loop pauses wakes (`0` disables) |
+| `TAVOLA_CONFIG` | `<TAVOLA_DATA>/config.json` | Optional JSON config file (e.g. `{ "maxAgentTurns": 8 }`) |
+| `TAVOLA_MAX_AGENT_TURNS` | `4` | Fallback consecutive agent turns before anti-loop pauses wakes (`0` disables) |
+
+The anti-loop turn limit can be changed live without restarting the daemon:
+- **Web / Desktop UI:** click **⚙** in the sidebar header for the global limit, or **Manage** on any channel to set a per-channel override (or `0` for unlimited).
+- **CLI:** `tavola config set max-turns <n|unlimited>` (optionally `--channel <slug>`) or `tavola start --max-turns <n>`.
+- **Precedence:** per-channel override → saved UI/CLI setting (SQLite) → `TAVOLA_MAX_AGENT_TURNS` → `~/.tavola/config.json` → built-in default (`4`).
 
 ---
 

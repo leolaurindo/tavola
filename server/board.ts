@@ -96,6 +96,7 @@ export type TavolaOptions = {
   dbPath: string
   now?: () => number
   maxAgentTurns?: number
+  configPath?: string
 }
 
 export type Tavola = ReturnType<typeof createTavola>
@@ -106,7 +107,11 @@ export type Tavola = ReturnType<typeof createTavola>
  */
 export const createTavola = (options: TavolaOptions) => {
   const now = options.now ?? Date.now
-  const store = openStore(options.dbPath, { now, maxAgentTurns: options.maxAgentTurns })
+  const store = openStore(options.dbPath, {
+    now,
+    maxAgentTurns: options.maxAgentTurns,
+    configPath: options.configPath,
+  })
   const bus = createBus()
 
   const snapshot = () => ({
@@ -114,6 +119,7 @@ export const createTavola = (options: TavolaOptions) => {
     threads: store.listThreads(),
     actors: store.listActors().map((a) => bus.withPresence(a, now())),
     latestSeq: store.latestSeq(),
+    maxAgentTurns: store.maxAgentTurns,
   })
 
   const channelMeta = (channelId: string): Pick<Channel, 'id' | 'kind' | 'dmActorIds'> => {
@@ -213,6 +219,39 @@ export const createTavola = (options: TavolaOptions) => {
       return true
     }
 
+    if (method === 'GET' && path === '/settings') {
+      sendJson(res, 200, { ok: true, data: { settings: store.getSettings() } })
+      return true
+    }
+
+    if ((method === 'PATCH' || method === 'POST') && path === '/settings') {
+      const parsed = await readJsonBody(req)
+      if (!parsed.ok) {
+        sendJson(res, parsed.status, parsed)
+        return true
+      }
+      const rawTurns = parsed.data.maxAgentTurns
+      if (rawTurns !== undefined && rawTurns !== null && typeof rawTurns !== 'number') {
+        sendJson(res, 400, {
+          ok: false,
+          status: 400,
+          code: 'invalid_max_agent_turns',
+          error: 'maxAgentTurns must be a number (0 = unlimited) or null (reset to default).',
+        })
+        return true
+      }
+      const result = store.updateSettings({
+        maxAgentTurns: rawTurns as number | null | undefined,
+      })
+      if (!result.ok) {
+        sendJson(res, result.status, result)
+        return true
+      }
+      bus.publish({ type: 'settings.updated', settings: result.data.settings })
+      sendJson(res, 200, result)
+      return true
+    }
+
     if (method === 'GET' && path === '/channels') {
       sendJson(res, 200, { ok: true, data: { channels: store.listChannels(), latestSeq: store.latestSeq() } })
       return true
@@ -255,11 +294,22 @@ export const createTavola = (options: TavolaOptions) => {
         sendJson(res, 400, { ok: false, status: 400, error: 'Missing channel id.' })
         return true
       }
+      const rawMaxTurns = parsed.data.maxAgentTurns
+      if (rawMaxTurns !== undefined && rawMaxTurns !== null && typeof rawMaxTurns !== 'number') {
+        sendJson(res, 400, {
+          ok: false,
+          status: 400,
+          code: 'invalid_max_agent_turns',
+          error: 'maxAgentTurns must be a number (0 = unlimited) or null (inherit global).',
+        })
+        return true
+      }
       const result = store.updateChannel({
         id,
         name: optionalString(parsed.data.name),
         description: optionalString(parsed.data.description),
         archived: typeof parsed.data.archived === 'boolean' ? parsed.data.archived : undefined,
+        maxAgentTurns: rawMaxTurns as number | null | undefined,
       })
       if (!result.ok) {
         sendJson(res, result.status, result)

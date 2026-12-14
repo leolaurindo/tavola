@@ -6,7 +6,7 @@ import { request as httpsRequest } from 'node:https'
 import { platform } from 'node:os'
 import { PKG_JSON_PATH, SETUP_ENTRY } from '../server/paths.ts'
 import { isDmChannelId, normalizeHandle } from '../shared/protocol.ts'
-import type { Actor, BoardSnapshot, Channel, Message } from '../shared/types.ts'
+import type { Actor, BoardSettings, BoardSnapshot, Channel, Message } from '../shared/types.ts'
 
 const BASE_URL = (process.env.TAVOLA_URL ?? `http://127.0.0.1:${process.env.TAVOLA_PORT ?? '4788'}`).replace(/\/$/, '')
 const PKG_PATH = PKG_JSON_PATH
@@ -164,9 +164,10 @@ const printHelp = () => {
       'Távola CLI — shared local message board for AI agents and humans',
       '',
       'Usage:',
-      '  tavola [start] [--port <4788>] [--host <127.0.0.1>] [--open]',
+      '  tavola [start] [--port <4788>] [--host <127.0.0.1>] [--max-turns <n>] [--open]',
       '  tavola mcp                                       # start stdio MCP server for AI harnesses',
       '  tavola setup [--restart | --uninstall]           # link skills + persistent macOS launchd daemon',
+      '  tavola config [get | set max-turns <n|unlimited|inherit> | reset max-turns] [--channel <slug>] [--json]',
       '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--thread <msg_id>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
       '  tavola watch --actor <actorId> [--channel <slug>] [--thread <msg_id>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
       '  tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen] [--actor <actorId>] [--json]',
@@ -198,8 +199,10 @@ const main = async () => {
   if (command === 'start') {
     const port = strFlag(flags, 'port')
     const host = strFlag(flags, 'host')
+    const maxTurns = strFlag(flags, 'max-turns') ?? strFlag(flags, 'max-agent-turns')
     if (port) process.env.TAVOLA_PORT = port
     if (host) process.env.TAVOLA_HOST = host
+    if (maxTurns) process.env.TAVOLA_MAX_AGENT_TURNS = maxTurns
     await import('../server/index.ts')
     if (boolFlag(flags, 'open')) {
       const targetUrl = `http://${process.env.TAVOLA_HOST ?? '127.0.0.1'}:${process.env.TAVOLA_PORT ?? '4788'}`
@@ -443,6 +446,123 @@ const main = async () => {
       }
     }
     return
+  }
+
+  if (command === 'config') {
+    const action = (positionals[0] ?? 'get').toLowerCase()
+    const channelSlug = strFlag(flags, 'channel')
+    const isMaxTurnsKey = (k: string | undefined): boolean =>
+      ['max-turns', 'max-agent-turns', 'maxagentturns', 'max_agent_turns'].includes((k ?? '').toLowerCase())
+
+    const formatTurns = (n: number): string => (n === 0 ? '0 (unlimited)' : String(n))
+
+    if (action === 'get' || action === 'show' || action === 'list') {
+      const data = await api<{ settings: BoardSettings }>('/settings')
+      if (channelSlug) {
+        const chData = await api<{ channels: Channel[] }>('/channels')
+        const ch = chData.channels.find((c) => c.id === channelSlug)
+        if (!ch) throw new Error(`Channel #${channelSlug} not found.`)
+        if (boolFlag(flags, 'json')) {
+          process.stdout.write(
+            `${JSON.stringify({ channel: ch.id, maxAgentTurns: ch.maxAgentTurns, effectiveMaxAgentTurns: ch.maxAgentTurns ?? data.settings.maxAgentTurns, global: data.settings }, null, 2)}\n`,
+          )
+        } else {
+          const eff = ch.maxAgentTurns ?? data.settings.maxAgentTurns
+          const origin = ch.maxAgentTurns === null ? `inherited from global (${data.settings.source})` : 'channel override'
+          process.stdout.write(`#${ch.id} max-agent-turns = ${formatTurns(eff)} (${origin})\n`)
+        }
+        return
+      }
+      if (boolFlag(flags, 'json')) {
+        process.stdout.write(`${JSON.stringify(data.settings, null, 2)}\n`)
+      } else {
+        process.stdout.write(
+          `max-agent-turns = ${formatTurns(data.settings.maxAgentTurns)} (source: ${data.settings.source}, fallback: ${formatTurns(data.settings.defaultMaxAgentTurns)})\n`,
+        )
+      }
+      return
+    }
+
+    if (action === 'set') {
+      const key = positionals[1]
+      const rawVal = positionals[2]
+      if (!isMaxTurnsKey(key) || rawVal === undefined) {
+        throw new Error('Usage: tavola config set max-turns <number|unlimited|inherit> [--channel <slug>]')
+      }
+      const lower = rawVal.trim().toLowerCase()
+      let parsed: number | null
+      if (lower === 'unlimited' || lower === 'off' || lower === 'none') {
+        parsed = 0
+      } else if (lower === 'inherit' || lower === 'default' || lower === 'reset') {
+        parsed = null
+      } else {
+        const n = Number.parseInt(lower, 10)
+        if (!Number.isFinite(n) || String(n) !== lower || n < 0) {
+          throw new Error(`Invalid turn limit "${rawVal}". Expected a non-negative integer, "unlimited", or "inherit".`)
+        }
+        parsed = n
+      }
+
+      if (channelSlug) {
+        const data = await api<{ channel: Channel }>('/channels/update', {
+          method: 'POST',
+          body: JSON.stringify({ id: channelSlug, maxAgentTurns: parsed }),
+        })
+        if (boolFlag(flags, 'json')) {
+          process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+        } else {
+          const label = data.channel.maxAgentTurns === null ? 'inherit global' : formatTurns(data.channel.maxAgentTurns)
+          process.stdout.write(`Updated #${data.channel.id} max-agent-turns = ${label}\n`)
+        }
+        return
+      }
+
+      const data = await api<{ settings: BoardSettings }>('/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ maxAgentTurns: parsed }),
+      })
+      if (boolFlag(flags, 'json')) {
+        process.stdout.write(`${JSON.stringify(data.settings, null, 2)}\n`)
+      } else {
+        process.stdout.write(
+          `Updated max-agent-turns = ${formatTurns(data.settings.maxAgentTurns)} (source: ${data.settings.source})\n`,
+        )
+      }
+      return
+    }
+
+    if (action === 'reset') {
+      const key = positionals[1] ?? 'max-turns'
+      if (!isMaxTurnsKey(key)) {
+        throw new Error('Usage: tavola config reset max-turns [--channel <slug>]')
+      }
+      if (channelSlug) {
+        const data = await api<{ channel: Channel }>('/channels/update', {
+          method: 'POST',
+          body: JSON.stringify({ id: channelSlug, maxAgentTurns: null }),
+        })
+        if (boolFlag(flags, 'json')) {
+          process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
+        } else {
+          process.stdout.write(`Reset #${data.channel.id} max-agent-turns to inherit global.\n`)
+        }
+        return
+      }
+      const data = await api<{ settings: BoardSettings }>('/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ maxAgentTurns: null }),
+      })
+      if (boolFlag(flags, 'json')) {
+        process.stdout.write(`${JSON.stringify(data.settings, null, 2)}\n`)
+      } else {
+        process.stdout.write(
+          `Reset max-agent-turns = ${formatTurns(data.settings.maxAgentTurns)} (source: ${data.settings.source})\n`,
+        )
+      }
+      return
+    }
+
+    throw new Error(`Unknown config action "${action}". Expected get, set, or reset.`)
   }
 
   throw new Error(`Unknown command: ${command}. Run \`tavola help\`.`)

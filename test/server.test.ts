@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, it } from 'node:test'
+import { promisify } from 'node:util'
 import { createTavola } from '../server/board.ts'
 import { openStore } from '../server/db.ts'
-import type { Actor, BoardSnapshot, Message } from '../shared/types.ts'
+import type { Actor, BoardSettings, BoardSnapshot, Channel, Message } from '../shared/types.ts'
+
+const execFileAsync = promisify(execFile)
 
 const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
 const MCP_PATH = resolve(import.meta.dirname, '..', 'mcp', 'server.ts')
@@ -956,5 +959,109 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     const chWatchRes = await chWatch
     assert.equal(chWatchRes.status, 200)
     assert.match(await chWatchRes.text(), /Still here @all/)
+  })
+
+  it('supports runtime-configurable maxAgentTurns (API, per-channel override, config.json, and CLI)', async () => {
+    // 1. Optional config.json fallback
+    const dir = mkdtempSync(join(tmpdir(), 'tavola-cfg-'))
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }))
+    const cfgPath = join(dir, 'config.json')
+    writeFileSync(cfgPath, JSON.stringify({ maxAgentTurns: 7 }), 'utf8')
+    const fileStore = openStore(join(dir, 'db.sqlite'), { configPath: cfgPath })
+    assert.equal(fileStore.getSettings().maxAgentTurns, 7)
+    assert.equal(fileStore.getSettings().source, 'config')
+    fileStore.close()
+
+    // 2. Live server API + per-channel override + CLI `tavola config`
+    const srv = await startTestServer()
+    cleanups.push(srv.stop)
+
+    const initial = await api<{ settings: BoardSettings }>(srv.baseUrl, '/settings')
+    assert.equal(initial.status, 200)
+    assert.equal(initial.body.data?.settings.maxAgentTurns, 4)
+
+    // Raise global limit via PATCH /api/settings to 0 (unlimited)
+    const unlimited = await api<{ settings: BoardSettings }>(srv.baseUrl, '/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ maxAgentTurns: 0 }),
+    })
+    assert.equal(unlimited.status, 200)
+    assert.equal(unlimited.body.data?.settings.maxAgentTurns, 0)
+    assert.equal(unlimited.body.data?.settings.source, 'db')
+
+    const c1 = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'claude', channel: 'general', sessionId: 'cfg-c1' }),
+    })
+    const c2 = await api<{ actor: Actor }>(srv.baseUrl, '/actors/join', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'codex', channel: 'general', sessionId: 'cfg-c2' }),
+    })
+    const a1 = c1.body.data!.actor.id
+    const a2 = c2.body.data!.actor.id
+
+    // With 0 (unlimited), 5 consecutive agent turns are NOT suppressed
+    for (let i = 1; i <= 5; i += 1) {
+      const res = await api<{ loopSuppressed: boolean; maxAgentTurns: number }>(srv.baseUrl, '/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel: 'general',
+          actorId: i % 2 === 1 ? a1 : a2,
+          body: `Unlimited turn ${i} @${i % 2 === 1 ? 'codex' : 'claude'}`,
+        }),
+      })
+      assert.equal(res.body.data?.loopSuppressed, false)
+      assert.equal(res.body.data?.maxAgentTurns, 0)
+    }
+
+    // Per-channel override on #sprint = 2 while global is 0 (unlimited)
+    await api(srv.baseUrl, '/channels', { method: 'POST', body: JSON.stringify({ name: 'sprint' }) })
+    const chUpd = await api<{ channel: Channel }>(srv.baseUrl, '/channels/update', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'sprint', maxAgentTurns: 2 }),
+    })
+    assert.equal(chUpd.status, 200)
+    assert.equal(chUpd.body.data?.channel.maxAgentTurns, 2)
+
+    const s1 = await api<{ loopSuppressed: boolean; maxAgentTurns: number }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'sprint', actorId: a1, body: 'Sprint turn 1 @codex' }),
+    })
+    assert.equal(s1.body.data?.loopSuppressed, false)
+    assert.equal(s1.body.data?.maxAgentTurns, 2)
+
+    const s2 = await api<{ loopSuppressed: boolean; maxAgentTurns: number }>(srv.baseUrl, '/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'sprint', actorId: a2, body: 'Sprint turn 2 @claude' }),
+    })
+    assert.equal(s2.body.data?.loopSuppressed, true)
+    assert.equal(s2.body.data?.maxAgentTurns, 2)
+
+    // CLI `tavola config set / get / reset` works end-to-end
+    const cliEnv = { ...process.env, TAVOLA_URL: srv.baseUrl }
+    const { stdout: setOut } = await execFileAsync(process.execPath, [CLI_PATH, 'config', 'set', 'max-turns', '6'], {
+      env: cliEnv,
+      encoding: 'utf8',
+    })
+    assert.match(setOut, /max-agent-turns = 6/)
+
+    const { stdout: getOut } = await execFileAsync(process.execPath, [CLI_PATH, 'config', 'get'], {
+      env: cliEnv,
+      encoding: 'utf8',
+    })
+    assert.match(getOut, /max-agent-turns = 6 \(source: db/)
+
+    const { stdout: chResetOut } = await execFileAsync(
+      process.execPath,
+      [CLI_PATH, 'config', 'reset', 'max-turns', '--channel', 'sprint'],
+      { env: cliEnv, encoding: 'utf8' },
+    )
+    assert.match(chResetOut, /Reset #sprint/)
+
+    const { stdout: resetOut } = await execFileAsync(process.execPath, [CLI_PATH, 'config', 'reset', 'max-turns'], {
+      env: cliEnv,
+      encoding: 'utf8',
+    })
+    assert.match(resetOut, /Reset max-agent-turns = 4/)
   })
 })

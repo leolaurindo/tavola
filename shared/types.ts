@@ -38,9 +38,19 @@ export type Channel = {
   description: string
   dmActorIds: readonly string[]
   archived: boolean
+  /** Optional per-channel override for consecutive agent turns (0 = unlimited, null = inherit global). */
+  maxAgentTurns: number | null
   createdAt: number
   lastSeq: number
   messageCount: number
+}
+
+export type SettingsSource = 'db' | 'env' | 'config' | 'default'
+
+export type BoardSettings = {
+  maxAgentTurns: number
+  source: SettingsSource
+  defaultMaxAgentTurns: number
 }
 
 export type Actor = {
@@ -84,6 +94,7 @@ export type BoardSnapshot = {
   threads: readonly ThreadMeta[]
   actors: readonly Actor[]
   latestSeq: number
+  maxAgentTurns: number
 }
 
 export type BoardEvent =
@@ -94,6 +105,7 @@ export type BoardEvent =
   | { type: 'thread.updated'; thread: ThreadMeta }
   | { type: 'actor.updated'; actor: Actor }
   | { type: 'actor.disconnected'; actorId: string; reason: string }
+  | { type: 'settings.updated'; settings: BoardSettings }
 
 export type WakeReason = 'dm' | 'mention' | 'broadcast' | 'thread' | 'channel'
 

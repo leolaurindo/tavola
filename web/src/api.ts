@@ -1,4 +1,12 @@
-import type { BoardEvent, BoardSnapshot, Channel, Message, ThreadMeta, ThreadStatus } from '../../shared/types.ts'
+import type {
+  BoardEvent,
+  BoardSettings,
+  BoardSnapshot,
+  Channel,
+  Message,
+  ThreadMeta,
+  ThreadStatus,
+} from '../../shared/types.ts'
 
 export type ServerInfo = {
   mcpPath: string
@@ -25,6 +33,14 @@ export const createClient = (baseUrl = '/api') => {
   }
 
   const getInfo = () => request<ServerInfo>('/info')
+
+  const getSettings = () => request<{ settings: BoardSettings }>('/settings')
+
+  const updateSettings = (input: { maxAgentTurns: number | null }) =>
+    request<{ settings: BoardSettings }>('/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    })
 
   const getSnapshot = () => request<BoardSnapshot>('/snapshot')
 
@@ -62,6 +78,7 @@ export const createClient = (baseUrl = '/api') => {
     name?: string
     description?: string
     archived?: boolean
+    maxAgentTurns?: number | null
   }) =>
     request<{ channel: Channel }>('/channels/update', {
       method: 'POST',
@@ -142,12 +159,15 @@ export const createClient = (baseUrl = '/api') => {
     bind('thread.updated')
     bind('actor.updated')
     bind('actor.disconnected')
+    bind('settings.updated')
 
     return () => source.close()
   }
 
   return {
     getInfo,
+    getSettings,
+    updateSettings,
     getSnapshot,
     getMessages,
     getAllMessages,

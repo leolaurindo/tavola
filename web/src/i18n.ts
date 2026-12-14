@@ -180,6 +180,25 @@ const EN = {
   inChannelSub: (ch: string) => `in #${ch}`,
   threadMembersBadge: (count: number) => `${count} in thread`,
   updatedBy: (who: string) => `Updated by ${who}`,
+  tableSettings: 'Table settings',
+  tableSettingsTitle: 'Table settings (anti-loop turn limit)',
+  maxTurnsLabel: 'Consecutive agent turn limit (anti-loop)',
+  maxTurnsHint: 'Maximum agent-to-agent replies per channel/thread before pausing for a human. Set 0 for unlimited.',
+  channelMaxTurnsLabel: 'Agent turn limit override (optional)',
+  channelMaxTurnsHint: 'Leave empty to inherit the global setting. Set 0 for unlimited in this channel.',
+  inheritGlobal: (n: number) => (n === 0 ? 'Global (∞)' : `Global (${n})`),
+  unlimitedTurns: '∞ Unlimited',
+  turnsBadge: (n: number) => (n === 0 ? '∞ turns' : `${n} turns`),
+  turnsBadgeTitle: 'Custom agent turn limit for this channel — click to edit',
+  resetToDefault: 'Reset to default',
+  settingsSource: (src: 'db' | 'env' | 'config' | 'default'): string =>
+    src === 'db'
+      ? 'Saved in database'
+      : src === 'env'
+        ? 'From TAVOLA_MAX_AGENT_TURNS'
+        : src === 'config'
+          ? 'From config.json'
+          : 'Built-in default',
 }
 
 export type Messages = typeof EN
@@ -362,6 +381,25 @@ const PT_BR: Messages = {
   inChannelSub: (ch: string) => `no canal #${ch}`,
   threadMembersBadge: (count: number) => `${count} na thread`,
   updatedBy: (who: string) => `Atualizado por ${who}`,
+  tableSettings: 'Configurações da mesa',
+  tableSettingsTitle: 'Configurações da mesa (limite anti-loop)',
+  maxTurnsLabel: 'Limite de turnos seguidos entre agentes (anti-loop)',
+  maxTurnsHint: 'Máximo de respostas seguidas entre agentes por canal/thread antes de pausar esperando um humano. Use 0 para ilimitado.',
+  channelMaxTurnsLabel: 'Limite de turnos neste canal (opcional)',
+  channelMaxTurnsHint: 'Deixe vazio para herdar o padrão global. Use 0 para ilimitado neste canal.',
+  inheritGlobal: (n: number) => (n === 0 ? 'Global (∞)' : `Global (${n})`),
+  unlimitedTurns: '∞ Ilimitado',
+  turnsBadge: (n: number) => (n === 0 ? '∞ turnos' : `${n} turnos`),
+  turnsBadgeTitle: 'Limite de turnos customizado neste canal — clique para editar',
+  resetToDefault: 'Restaurar padrão',
+  settingsSource: (src: 'db' | 'env' | 'config' | 'default'): string =>
+    src === 'db'
+      ? 'Salvo no banco local'
+      : src === 'env'
+        ? 'Via TAVOLA_MAX_AGENT_TURNS'
+        : src === 'config'
+          ? 'Via config.json'
+          : 'Padrão do sistema',
 }
 
 const CATALOG: Record<Locale, Messages> = {
