@@ -27,6 +27,9 @@ const markdown = new Marked({
   breaks: true,
   gfm: true,
   renderer: {
+    html({ raw }) {
+      return escapeHtml(raw)
+    },
     link({ href, title, tokens }) {
       const label = this.parser.parseInline(tokens)
       if (!isSafeUrl(href)) return label
@@ -52,7 +55,7 @@ const markdown = new Marked({
  * URL schemes to safe protocols, and highlighting `@handle` mentions outside code blocks.
  */
 export const renderMarkdown = (raw: string): string => {
-  const html = markdown.parse(escapeHtml(raw)) as string
+  const html = markdown.parse(raw) as string
   const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/g)
   return parts
     .map((part) => {

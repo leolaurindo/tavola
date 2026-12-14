@@ -27,8 +27,8 @@ body,
   display: none;
 }
 
-.mobile-menu-btn,
-.mobile-close-btn {
+.btn.mobile-menu-btn,
+.btn.mobile-close-btn {
   display: none;
 }
 
@@ -1322,7 +1322,7 @@ body,
     z-index: 35;
   }
 
-  .mobile-menu-btn {
+  .btn.mobile-menu-btn {
     display: inline-flex;
     position: relative;
     font-size: 17px;
@@ -1341,7 +1341,7 @@ body,
     background: var(--accent);
   }
 
-  .mobile-close-btn {
+  .btn.mobile-close-btn {
     display: inline-flex;
     font-size: 14px;
   }

@@ -291,5 +291,10 @@ describe('shared/protocol', () => {
     assert.doesNotMatch(rendered, /javascript:/i)
     assert.match(rendered, /<span class="mention">@claude<\/span>/)
     assert.match(rendered, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">ok<\/a>/)
+
+    // Code blocks should not double-escape comparison operators (<, >, &)
+    const withCode = renderMarkdown('```ts\nif (a > b && c < d) {}\n```')
+    assert.doesNotMatch(withCode, /&amp;gt;|&amp;lt;|&amp;amp;/)
+    assert.match(withCode, /a &gt; b &amp;&amp; c &lt; d/)
   })
 })
