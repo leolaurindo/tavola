@@ -17,6 +17,8 @@ type CopyButtonProps = {
   buttonClass?: string
   /** Called with the copied text after a successful copy. */
   onCopied?: (text: string) => void
+  /** ARIA role override, e.g. `menuitem` inside a popup menu. */
+  role?: string
 }
 
 const legacyCopy = (text: string): void => {
@@ -70,6 +72,7 @@ export const CopyButton = ({
   variant = 'message',
   buttonClass = 'btn ghost',
   onCopied,
+  role,
 }: CopyButtonProps) => {
   const [state, setState] = useState<'idle' | 'busy' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -102,6 +105,7 @@ export const CopyButton = ({
   return (
     <button
       type="button"
+      role={role}
       className={`${buttonClass} ${variantClass} ${state !== 'idle' ? `visible ${state}` : ''}`}
       onClick={() => void handleCopy()}
       title={label}

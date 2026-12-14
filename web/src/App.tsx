@@ -17,6 +17,7 @@ import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
+import { ThreadMenu } from './ThreadMenu.tsx'
 
 const client = createClient('/api')
 
@@ -1376,6 +1377,15 @@ export const App = () => {
                       </div>
                       <div className="message-actions">
                         <CopyButton text={root.body} t={t} />
+                        {replies.length > 0 && (
+                          <ThreadMenu
+                            buildText={() => buildMarkdown(root.id)}
+                            onDownload={() => void handleDownload(root.id)}
+                            onCopied={handleCopied}
+                            downloading={exporting}
+                            t={t}
+                          />
+                        )}
                         <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
                           {replies.length > 0 ? t.openThread(replies.length) : t.reply}
                         </button>
