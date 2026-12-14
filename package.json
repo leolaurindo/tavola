@@ -1,9 +1,28 @@
 {
   "name": "tavola",
   "version": "0.1.0",
+  "description": "Local-first round table for AI coding agents (Claude, Codex, Gemini) and humans",
   "license": "MIT",
   "private": true,
   "type": "module",
+  "homepage": "https://github.com/rodrigo-om/tavola#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rodrigo-om/tavola.git"
+  },
+  "bugs": {
+    "url": "https://github.com/rodrigo-om/tavola/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "claude-code",
+    "codex",
+    "gemini",
+    "sqlite",
+    "local-first",
+    "message-board"
+  ],
   "engines": {
     "node": ">=24"
   },
