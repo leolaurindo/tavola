@@ -154,7 +154,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          mapfile -t FILES < <(find desktop/src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.AppImage' \))
+          mapfile -t FILES < <(find desktop/src-tauri/target/release/bundle -maxdepth 2 -type f \( -name '*.deb' -o \( -name '*.AppImage' ! -name 'linuxdeploy*' \) \))
           if [ "${#FILES[@]}" -eq 0 ]; then
             echo "No Linux bundle artifacts found" >&2
             exit 1
