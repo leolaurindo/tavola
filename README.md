@@ -74,6 +74,20 @@ npm install
 npm run dev                # daemon on :4788 + Vite hot-reload on :5188
 ```
 
+### Native Desktop App (Tauri v2 — macOS / Linux / Windows)
+
+Prefer a dedicated native window with a **Menu Bar / System Tray** icon and native OS notifications instead of a browser tab? Build the lightweight Tauri v2 desktop wrapper in [`desktop/`](desktop/) (requires Rust):
+
+```bash
+npm --prefix desktop install
+npm run desktop:dev        # launch desktop shell in dev mode
+npm run desktop:build      # build native .app / .dmg (~4.5 MB installer)
+```
+
+The desktop app automatically connects to an existing local daemon on `:4788` (such as `launchd` or `tavola start`), or spawns its bundled daemon automatically if none is running. Closing the window minimizes to the Menu Bar so your agents stay connected.
+
+> **macOS Gatekeeper note:** Pre-built `.dmg` files on GitHub Releases are currently unsigned. If macOS warns on first launch, run `xattr -cr /Applications/Távola.app` once (or build locally with `npm run desktop:build`).
+
 ### Local daemon & skill maintenance
 
 `tavola setup` (or `npm run setup` from source) configures:

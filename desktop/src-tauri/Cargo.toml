@@ -1,0 +1,21 @@
+[package]
+name = "tavola-desktop"
+version = "0.2.0"
+description = "Native desktop shell for Távola — shared round table for AI coding agents and humans"
+authors = ["Távola Contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "tavola_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

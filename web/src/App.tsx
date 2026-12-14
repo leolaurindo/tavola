@@ -11,6 +11,7 @@ import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
 import { CopyButton } from './CopyButton.tsx'
+import { isDesktopApp, isDesktopMac, sendDesktopNotification } from './desktop.ts'
 import { DownloadIcon } from './icons.tsx'
 import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
@@ -104,7 +105,11 @@ export const App = () => {
   const [expandedUnreadAfter, setExpandedUnreadAfter] = useState<Record<string, number>>({})
   const [alertsEnabled, setAlertsEnabled] = useState<boolean>(loadAlertsPref)
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+    isDesktopApp()
+      ? 'granted'
+      : typeof Notification === 'undefined'
+        ? 'unsupported'
+        : Notification.permission,
   )
   const [theme, setTheme] = useState<'system' | 'dark' | 'light'>('system')
   const [locale, setLocale] = useState<Locale>(loadInitialLocale)
@@ -254,19 +259,14 @@ export const App = () => {
             if (
               event.actor.presence === 'dropped' &&
               existing?.presence !== 'dropped' &&
-              alertsRef.current &&
-              typeof Notification !== 'undefined' &&
-              Notification.permission === 'granted'
+              alertsRef.current
             ) {
-              const n = new Notification(tRef.current.notifyDroppedTitle(event.actor.handle), {
-                body: tRef.current.notifyDroppedBody(event.actor.id),
-                tag: `tavola-dropped-${event.actor.id}`,
-              })
-              n.onclick = () => {
-                window.focus()
-                setInspectedActorId(event.actor.id)
-                n.close()
-              }
+              showAlertNotification(
+                tRef.current.notifyDroppedTitle(event.actor.handle),
+                tRef.current.notifyDroppedBody(event.actor.id),
+                `tavola-dropped-${event.actor.id}`,
+                () => setInspectedActorId(event.actor.id),
+              )
             }
             if (!existing) return [...prev, event.actor]
             return prev.map((a) => (a.id === event.actor.id ? event.actor : a))
@@ -298,15 +298,9 @@ export const App = () => {
             }))
           }
 
-          // Optional browser notification for mentions or anti-loop pause.
+          // Optional desktop / browser notification for mentions or anti-loop pause.
           const me = normalizedMeRef.current
-          if (
-            alertsRef.current &&
-            typeof Notification !== 'undefined' &&
-            Notification.permission === 'granted' &&
-            msg.authorActorId !== me &&
-            !isViewing
-          ) {
+          if (alertsRef.current && msg.authorActorId !== me && !isViewing) {
             const mentionedMe =
               msg.mentionedActorIds.includes(me) ||
               msg.mentions.includes(me) ||
@@ -316,15 +310,12 @@ export const App = () => {
               const title = msg.loopSuppressed
                 ? tRef.current.notifyLoopTitle(msg.channelId)
                 : tRef.current.notifyMentionTitle(msg.authorHandle, msg.channelId)
-              const n = new Notification(title, {
-                body: previewText(msg.body),
-                tag: `tavola-${msg.channelId}`,
-              })
-              n.onclick = () => {
-                window.focus()
-                setActiveChannelId(msg.channelId)
-                n.close()
-              }
+              showAlertNotification(
+                title,
+                previewText(msg.body),
+                `tavola-${msg.channelId}`,
+                () => setActiveChannelId(msg.channelId),
+              )
             }
           }
         }
@@ -453,7 +444,39 @@ export const App = () => {
     activeChannel.kind === 'dm' &&
     !activeChannel.dmActorIds.includes(normalizedMe)
 
+  useEffect(() => {
+    if (isDesktopMac()) {
+      document.documentElement.classList.add('tauri-mac')
+      return () => document.documentElement.classList.remove('tauri-mac')
+    }
+    return undefined
+  }, [])
+
+  const showAlertNotification = (
+    title: string,
+    body: string,
+    tag: string,
+    onClick: () => void,
+  ) => {
+    if (isDesktopApp()) {
+      void sendDesktopNotification(title, body)
+      return
+    }
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    const n = new Notification(title, { body, tag })
+    n.onclick = () => {
+      window.focus()
+      onClick()
+      n.close()
+    }
+  }
+
   const toggleAlerts = async () => {
+    if (isDesktopApp()) {
+      setNotifPerm('granted')
+      setAlertsEnabled((prev) => !prev)
+      return
+    }
     if (typeof Notification === 'undefined') return
     if (alertsEnabled) {
       setAlertsEnabled(false)
@@ -809,8 +832,8 @@ export const App = () => {
         />
       )}
       <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
-        <div className="brand">
-          <div className="brand-title">
+        <div className="brand" data-tauri-drag-region>
+          <div className="brand-title" data-tauri-drag-region>
             <TavolaLogo size={22} />
             <span>Távola</span>
             <span
@@ -1037,8 +1060,8 @@ export const App = () => {
       </aside>
 
       <main className="main">
-        <header className="topbar">
-          <div className="topbar-title">
+        <header className="topbar" data-tauri-drag-region>
+          <div className="topbar-title" data-tauri-drag-region>
             <button
               type="button"
               className="btn ghost mobile-menu-btn"

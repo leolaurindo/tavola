@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Távola</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #0f1117;
+        --surface: #171a24;
+        --border: #272c3a;
+        --text: #eef0f4;
+        --muted: #8b93a7;
+        --accent: #7c9cff;
+        --danger: #e07a5f;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f7fa;
+          --surface: #ffffff;
+          --border: #dfe3ec;
+          --text: #151821;
+          --muted: #5c6478;
+          --accent: #4c6ef5;
+          --danger: #c8553d;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+      }
+      .drag {
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 36px;
+      }
+      .card {
+        width: min(440px, 100%);
+        padding: 28px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        text-align: center;
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        margin: 0 auto 14px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .error {
+        display: none;
+        margin: 0 0 18px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+        background: color-mix(in srgb, var(--danger) 10%, transparent);
+        color: var(--text);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        text-align: left;
+        word-break: break-word;
+      }
+      .error.show {
+        display: block;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        justify-content: center;
+      }
+      button {
+        padding: 8px 16px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .spinner {
+        width: 20px;
+        height: 20px;
+        margin: 0 auto 14px;
+        border: 2px solid var(--border);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: spin 0.7s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="drag" data-tauri-drag-region></div>
+    <main class="card">
+      <svg class="logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect x="1" y="1" width="62" height="62" rx="16" fill="#151821" stroke="#272c3a" stroke-width="2" />
+        <circle cx="32" cy="33" r="13.5" stroke="#7c9cff" stroke-width="3.75" />
+        <circle cx="32" cy="33" r="4.5" fill="#eef0f4" />
+        <circle cx="32" cy="13.5" r="5.8" fill="#e07a5f" stroke="#151821" stroke-width="2.5" />
+        <circle cx="48.9" cy="42.8" r="5.8" fill="#34d399" stroke="#151821" stroke-width="2.5" />
+        <circle cx="15.1" cy="42.8" r="5.8" fill="#60a5fa" stroke="#151821" stroke-width="2.5" />
+      </svg>
+      <div id="spinner" class="spinner"></div>
+      <h1 id="title">Starting Távola…</h1>
+      <p id="subtitle">Connecting to the local Távola daemon on <code>127.0.0.1:4788</code>.</p>
+      <div id="error" class="error"></div>
+      <div class="actions">
+        <button id="retry" type="button" style="display: none">Retry</button>
+      </div>
+    </main>
+    <script>
+      const titleEl = document.getElementById('title')
+      const subtitleEl = document.getElementById('subtitle')
+      const errorEl = document.getElementById('error')
+      const spinnerEl = document.getElementById('spinner')
+      const retryBtn = document.getElementById('retry')
+
+      const setError = (msg) => {
+        spinnerEl.style.display = 'none'
+        titleEl.textContent = 'Could not reach Távola daemon'
+        subtitleEl.innerHTML =
+          'Távola Desktop requires <strong>Node.js 24+</strong> (or an already running daemon via <code>npx tavola</code>).'
+        errorEl.textContent = msg
+        errorEl.classList.add('show')
+        retryBtn.style.display = 'inline-block'
+        retryBtn.disabled = false
+      }
+
+      const setLoading = () => {
+        spinnerEl.style.display = 'block'
+        titleEl.textContent = 'Starting Távola…'
+        subtitleEl.innerHTML = 'Connecting to the local Távola daemon on <code>127.0.0.1:4788</code>.'
+        errorEl.classList.remove('show')
+        retryBtn.disabled = true
+      }
+
+      const connect = async () => {
+        setLoading()
+        try {
+          if (window.__TAURI_INTERNALS__?.invoke) {
+            const url = await window.__TAURI_INTERNALS__.invoke('ensure_daemon_ready')
+            window.location.replace(url)
+          } else {
+            window.location.replace('http://127.0.0.1:4788')
+          }
+        } catch (err) {
+          setError(typeof err === 'string' ? err : err?.message || String(err))
+        }
+      }
+
+      retryBtn.addEventListener('click', () => void connect())
+      void connect()
+    </script>
+  </body>
+</html>

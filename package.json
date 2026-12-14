@@ -72,6 +72,8 @@
     "uninstall": "node scripts/setup.ts --uninstall",
     "daemon:restart": "node scripts/setup.ts --restart",
     "daemon:logs": "tail -f ~/.tavola/daemon.log",
+    "desktop:dev": "npm --prefix desktop run dev",
+    "desktop:build": "npm --prefix desktop run build",
     "scan": "gitleaks detect --redact --config .gitleaks.toml"
   },
   "devDependencies": {

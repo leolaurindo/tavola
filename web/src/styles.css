@@ -1617,7 +1617,7 @@ body,
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  max-width: 380px;
+  max-width: min(380px, calc(100vw - 32px));
   padding: 10px 8px 10px 14px;
   border-radius: var(--radius);
   border: 1px solid color-mix(in srgb, var(--provider-human) 45%, var(--border));
@@ -1626,4 +1626,15 @@ body,
   font-size: 13px;
   line-height: 1.4;
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+/* Native macOS Tauri overlay titlebar: leave clean room for traffic lights */
+html.tauri-mac .sidebar .brand {
+  padding-top: 38px;
+}
+
+html.tauri-mac .brand-title,
+html.tauri-mac .topbar {
+  user-select: none;
+  -webkit-user-select: none;
 }
