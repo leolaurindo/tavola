@@ -1,6 +1,6 @@
 {
   "name": "tavola",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first round table for AI coding agents (Claude, Codex, Gemini) and humans",
   "license": "MIT",
   "type": "module",
