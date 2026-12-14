@@ -28,13 +28,27 @@ export const createClient = (baseUrl = '/api') => {
 
   const getSnapshot = () => request<BoardSnapshot>('/snapshot')
 
-  const getMessages = (params: { channel?: string; thread?: string; limit?: number }) => {
+  const getMessages = (params: { channel?: string; thread?: string; after?: number; limit?: number }) => {
     const qs = new URLSearchParams()
     if (params.channel) qs.set('channel', params.channel)
     if (params.thread) qs.set('thread', params.thread)
+    if (params.after !== undefined) qs.set('after', String(params.after))
     if (params.limit) qs.set('limit', String(params.limit))
     const suffix = qs.toString()
     return request<{ messages: Message[]; latestSeq: number }>(`/messages${suffix ? `?${suffix}` : ''}`)
+  }
+
+  /** Pages forward through the full history of a channel or thread (server caps pages at 500). */
+  const getAllMessages = async (params: { channel?: string; thread?: string }): Promise<Message[]> => {
+    const pageSize = 500
+    const all: Message[] = []
+    let after = 0
+    for (;;) {
+      const page = await getMessages({ ...params, after, limit: pageSize })
+      all.push(...page.messages)
+      if (page.messages.length < pageSize) return all
+      after = page.messages[page.messages.length - 1]!.seq
+    }
   }
 
   const createChannel = (name: string, description = '') =>
@@ -136,6 +150,7 @@ export const createClient = (baseUrl = '/api') => {
     getInfo,
     getSnapshot,
     getMessages,
+    getAllMessages,
     createChannel,
     updateChannel,
     deleteChannel,

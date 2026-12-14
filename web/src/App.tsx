@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { exportFilename, exportToMarkdown } from '../../shared/export.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import { groupChannelThreads, threadUnreadCount } from '../../shared/threads.ts'
 import type { Actor, BoardEvent, Channel, Message, Provider, ThreadMeta } from '../../shared/types.ts'
@@ -9,11 +10,14 @@ import { ChannelModal } from './ChannelModal.tsx'
 import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
+import { CopyButton } from './CopyButton.tsx'
+import { DownloadIcon } from './icons.tsx'
 import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 import { TavolaLogo } from './TavolaLogo.tsx'
+import { ThreadMenu } from './ThreadMenu.tsx'
 
 const client = createClient('/api')
 
@@ -52,6 +56,10 @@ const loadAlertsPref = (): boolean => {
   }
 }
 
+/** Above this many characters, pasting into chat apps or agent prompts may truncate or lag. */
+const LARGE_COPY_CHARS = 100_000
+const LARGE_COPY_WARNED_KEY = 'tavola:large-copy-warned'
+
 const previewText = (raw: string): string => {
   const singleLine = raw.replace(/\s+/g, ' ').trim()
   return singleLine.length > 72 ? `${singleLine.slice(0, 72)}…` : singleLine
@@ -79,6 +87,8 @@ export const App = () => {
   const [summaryTitleDraft, setSummaryTitleDraft] = useState('')
   const [summaryBodyDraft, setSummaryBodyDraft] = useState('')
   const [savingThread, setSavingThread] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [largeCopyChars, setLargeCopyChars] = useState<number | null>(null)
   const [showChannelModal, setShowChannelModal] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -473,6 +483,66 @@ export const App = () => {
       setError(err instanceof Error ? err.message : String(err))
     }
   }
+
+  const exportChannel = () =>
+    activeChannel ?? {
+      id: activeChannelId,
+      name: activeChannelId,
+      kind: isDmChannelId(activeChannelId) ? ('dm' as const) : ('channel' as const),
+      description: '',
+    }
+
+  /** Builds Markdown for the active chat, or one of its threads, from its full history. */
+  const buildMarkdown = async (threadId: string | null): Promise<string> => {
+    const all = await client.getAllMessages(
+      threadId ? { channel: activeChannelId, thread: threadId } : { channel: activeChannelId },
+    )
+    return exportToMarkdown({
+      channel: exportChannel(),
+      thread: threadId ? { id: threadId, meta: threadById.get(threadId) ?? null } : null,
+      threads,
+      messages: all,
+    })
+  }
+
+  const handleDownload = async (threadId: string | null) => {
+    if (exporting) return
+    setExporting(true)
+    setError(null)
+    try {
+      const md = await buildMarkdown(threadId)
+      const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = exportFilename(exportChannel(), threadId)
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  /** Warns once per browser-tab session when a copy is large enough to be awkward to paste. */
+  const handleCopied = (text: string) => {
+    if (text.length <= LARGE_COPY_CHARS) return
+    try {
+      if (sessionStorage.getItem(LARGE_COPY_WARNED_KEY)) return
+      sessionStorage.setItem(LARGE_COPY_WARNED_KEY, '1')
+    } catch {
+      // Storage unavailable: still warn, just without the once-per-session guard.
+    }
+    setLargeCopyChars(text.length)
+  }
+
+  useEffect(() => {
+    if (largeCopyChars === null) return
+    const id = setTimeout(() => setLargeCopyChars(null), 12_000)
+    return () => clearTimeout(id)
+  }, [largeCopyChars])
 
   const openSummaryEditor = () => {
     setSummaryTitleDraft(activeThreadMeta?.title ?? '')
@@ -985,6 +1055,18 @@ export const App = () => {
                   : `#${activeChannel.name}`
                 : `#${activeChannelId}`}
             </h1>
+            <span className="chat-actions">
+              <button
+                type="button"
+                className="btn ghost icon-action"
+                disabled={exporting}
+                onClick={() => void handleDownload(null)}
+                title={t.exportChatTitle}
+                aria-label={t.exportChatTitle}
+              >
+                <DownloadIcon />
+              </button>
+            </span>
             {activeChannel?.archived && <span className="msg-flag">{t.archivedTag}</span>}
             {activeChannel?.description && <span className="topbar-desc">{activeChannel.description}</span>}
           </div>
@@ -1027,6 +1109,20 @@ export const App = () => {
 
         {error && <div className="error-banner">{error}</div>}
 
+        {largeCopyChars !== null && (
+          <div className="notice-toast" role="status">
+            <span>{t.largeCopyWarning(largeCopyChars)}</span>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setLargeCopyChars(null)}
+              aria-label={t.close}
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {activeThreadId && (
           <>
             <div className="thread-banner">
@@ -1057,6 +1153,25 @@ export const App = () => {
                 </button>
                 <button type="button" className="btn ghost" onClick={handleAskSummarize}>
                   {t.askSummarize}
+                </button>
+                <CopyButton
+                  text={() => buildMarkdown(activeThreadId)}
+                  t={t}
+                  title={t.copyThreadTitle}
+                  variant="inline"
+                  onCopied={handleCopied}
+                >
+                  {t.copyThread}
+                </CopyButton>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={exporting}
+                  onClick={() => void handleDownload(activeThreadId)}
+                  title={t.exportThreadTitle}
+                >
+                  <DownloadIcon />
+                  {exporting ? t.exporting : t.exportThreadBtn}
                 </button>
                 <button
                   type="button"
@@ -1186,6 +1301,7 @@ export const App = () => {
                         </span>
                       )}
                     </div>
+                    <CopyButton text={msg.body} t={t} />
                   </div>
                   <div
                     className="message-body"
@@ -1259,9 +1375,21 @@ export const App = () => {
                           </span>
                         )}
                       </div>
-                      <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
-                        {replies.length > 0 ? t.openThread(replies.length) : t.reply}
-                      </button>
+                      <div className="message-actions">
+                        <CopyButton text={root.body} t={t} />
+                        {replies.length > 0 && (
+                          <ThreadMenu
+                            buildText={() => buildMarkdown(root.id)}
+                            onDownload={() => void handleDownload(root.id)}
+                            onCopied={handleCopied}
+                            downloading={exporting}
+                            t={t}
+                          />
+                        )}
+                        <button type="button" className="btn ghost" onClick={() => openThreadView(root.id)}>
+                          {replies.length > 0 ? t.openThread(replies.length) : t.reply}
+                        </button>
+                      </div>
                     </div>
                     <div
                       className="message-body"
@@ -1373,6 +1501,7 @@ export const App = () => {
                                       </span>
                                     )}
                                   </div>
+                                  <CopyButton text={reply.body} t={t} />
                                 </div>
                                 <div
                                   className="message-body"
@@ -1397,6 +1526,26 @@ export const App = () => {
                             onClick={() => openThreadView(root.id)}
                           >
                             {t.replyInThread}
+                          </button>
+                          <CopyButton
+                            text={() => buildMarkdown(root.id)}
+                            t={t}
+                            title={t.copyThreadTitle}
+                            variant="inline"
+                            onCopied={handleCopied}
+                            buttonClass="thread-footer-btn"
+                          >
+                            {t.copyThread}
+                          </CopyButton>
+                          <button
+                            type="button"
+                            className="thread-footer-btn"
+                            disabled={exporting}
+                            onClick={() => void handleDownload(root.id)}
+                            title={t.exportThreadTitle}
+                          >
+                            <DownloadIcon />
+                            {t.exportThreadBtn}
                           </button>
                         </div>
                       </div>

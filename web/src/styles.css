@@ -838,6 +838,38 @@ body,
   cursor: pointer;
 }
 
+.thread-footer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.thread-footer-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.chat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  align-self: center;
+}
+
+.icon-action {
+  padding: 4px;
+}
+
+.btn.icon-action.copied,
+.thread-footer-btn.copied {
+  color: var(--accent);
+}
+
+.btn.icon-action.failed,
+.thread-footer-btn.failed {
+  color: var(--provider-human);
+}
+
 .thread-footer-btn:hover {
   color: var(--text);
   background: var(--bg-hover);
@@ -948,6 +980,108 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.copy-btn {
+  opacity: 0;
+  padding: 4px;
+  transition: opacity 120ms ease;
+}
+
+.btn.copy-btn.copied {
+  color: var(--accent);
+}
+
+.btn.copy-btn.failed {
+  color: var(--provider-human);
+}
+
+.message:hover .copy-btn,
+.message:focus-within .copy-btn,
+.copy-btn.visible {
+  opacity: 1;
+}
+
+.thread-menu {
+  position: relative;
+}
+
+.more-btn {
+  opacity: 0;
+  padding: 4px;
+  transition: opacity 120ms ease;
+}
+
+.message:hover .more-btn,
+.message:focus-within .more-btn,
+.more-btn.open {
+  opacity: 1;
+}
+
+.more-btn.open {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.menu-popup {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.menu-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.menu-item.copied {
+  color: var(--accent);
+}
+
+.menu-item.failed {
+  color: var(--provider-human);
+}
+
+@media (hover: none) {
+  .copy-btn,
+  .more-btn {
+    opacity: 1;
+  }
 }
 
 .message-author {
@@ -1473,4 +1607,23 @@ body,
   .actor-modal-actions {
     flex-wrap: wrap;
   }
+}
+
+.notice-toast {
+  position: fixed;
+  top: 64px;
+  right: 20px;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 380px;
+  padding: 10px 8px 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--provider-human) 45%, var(--border));
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
 }

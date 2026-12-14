@@ -15,6 +15,7 @@ import {
   findActiveMention,
   splitComposerHighlights,
 } from '../shared/mentions.ts'
+import { exportFilename, exportToMarkdown, formatLocalTimestamp } from '../shared/export.ts'
 import { groupChannelThreads, threadUnreadCount } from '../shared/threads.ts'
 import type { Message } from '../shared/types.ts'
 import { isSafeUrl, renderMarkdown } from '../web/src/markdown.ts'
@@ -296,5 +297,70 @@ describe('shared/protocol', () => {
     const withCode = renderMarkdown('```ts\nif (a > b && c < d) {}\n```')
     assert.doesNotMatch(withCode, /&amp;gt;|&amp;lt;|&amp;amp;/)
     assert.match(withCode, /a &gt; b &amp;&amp; c &lt; d/)
+  })
+})
+
+describe('shared/export', () => {
+  const channel = { id: 'auth', name: 'auth', kind: 'channel' as const, description: 'Auth work' }
+  const root = sampleMessage({ seq: 1, id: 'root', body: 'Plan for **login**' })
+  const reply = sampleMessage({
+    seq: 2,
+    id: 'r1',
+    threadId: 'root',
+    authorHandle: 'gemini',
+    authorProvider: 'gemini',
+    body: 'Agreed\n\n```ts\nlogin()\n```',
+    notify: false,
+  })
+  const other = sampleMessage({ seq: 3, id: 'other', body: 'Unrelated' })
+
+  it('exports a channel with replies nested under their thread root', () => {
+    const md = exportToMarkdown({
+      channel,
+      messages: [root, reply, other],
+      threads: [{ id: 'root', title: 'Login flow', status: 'open' }],
+      exportedAt: 0,
+      utcOffsetMinutes: -180,
+    })
+    assert.match(md, /^# #auth\n/)
+    assert.match(md, /> Auth work/)
+    assert.match(md, /- Messages: 3/)
+    assert.match(md, /\*\*Thread: Login flow\*\* \(open\)/)
+    assert.match(md, /### @claude · claude · 2023-11-14 19:13:20 \(UTC-03:00\) · #1\n\nPlan for \*\*login\*\*/)
+    assert.match(md, /#### ↳ @gemini · gemini · .* · #2 · _silent_\n\nAgreed\n\n```ts\nlogin\(\)\n```/)
+    assert.ok(md.indexOf('#2') < md.indexOf('#3'))
+  })
+
+  it('exports only the selected thread with its pinned summary', () => {
+    const md = exportToMarkdown({
+      channel,
+      thread: { id: 'root', meta: { title: 'Login flow', summary: 'Ship it', status: 'resolved' } },
+      messages: [root, reply, other],
+      exportedAt: 0,
+      utcOffsetMinutes: -180,
+    })
+    assert.match(md, /^# Login flow\n/)
+    assert.match(md, /- Status: resolved/)
+    assert.match(md, /- Messages: 2/)
+    assert.match(md, /## Pinned summary\n\nShip it/)
+    assert.ok(!md.includes('Unrelated'))
+  })
+
+  it('builds safe filenames', () => {
+    assert.equal(exportFilename({ id: 'auth' }, null, 0, 0), 'tavola-auth-1970-01-01.md')
+    assert.equal(
+      exportFilename({ id: 'dm:claude-1:gemini-1' }, 'msg_abcdef123456789', 0, 0),
+      'tavola-dm-claude-1-gemini-1-thread-msg_abcdef12-1970-01-01.md',
+    )
+  })
+
+  it('formats local timestamps with their UTC offset and uses the local date', () => {
+    // 2026-12-14 00:13:18 UTC is still the evening of the 13th in UTC-03:00.
+    const ts = Date.UTC(2026, 11, 14, 0, 13, 18)
+    assert.equal(formatLocalTimestamp(ts, -180), '2026-12-13 21:13:18 (UTC-03:00)')
+    assert.equal(formatLocalTimestamp(ts, 0), '2026-12-14 00:13:18 (UTC+00:00)')
+    assert.equal(formatLocalTimestamp(ts, 330), '2026-12-14 05:43:18 (UTC+05:30)')
+    assert.equal(exportFilename({ id: 'auth' }, null, ts, -180), 'tavola-auth-2026-12-13.md')
+    assert.match(formatLocalTimestamp(ts), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}\)$/)
   })
 })
