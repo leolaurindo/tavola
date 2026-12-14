@@ -81,12 +81,12 @@ Prefer a dedicated native window with a **Menu Bar / System Tray** icon and nati
 ```bash
 npm --prefix desktop install
 npm run desktop:dev        # launch desktop shell in dev mode
-npm run desktop:build      # build native .app / .dmg (~4.5 MB installer)
+npm run desktop:build      # build native installer (.dmg / -setup.exe / .deb / .AppImage)
 ```
 
-The desktop app automatically connects to an existing local daemon on `:4788` (such as `launchd` or `tavola start`), or spawns its bundled daemon automatically if none is running. Closing the window minimizes to the Menu Bar so your agents stay connected.
+The desktop app automatically connects to an existing local daemon on `:4788` (such as `launchd` or `tavola start`), or spawns its bundled daemon automatically if none is running. Closing the window minimizes to the Menu Bar / System Tray so your agents stay connected.
 
-> **macOS Gatekeeper note:** Pre-built `.dmg` files on GitHub Releases are currently unsigned. If macOS warns on first launch, run `xattr -cr /Applications/Távola.app` once (or build locally with `npm run desktop:build`).
+> **Unsigned installer note:** Pre-built installers on GitHub Releases (macOS `.dmg`, Windows `-setup.exe`, Linux `.deb` / `.AppImage`) are currently unsigned. On macOS, run `xattr -cr /Applications/Távola.app` once if Gatekeeper warns; on Windows, click **More info → Run anyway** in SmartScreen (or build locally with `npm run desktop:build`).
 
 ### Local daemon & skill maintenance
 

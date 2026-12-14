@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to attach the macOS DMG to (e.g. v0.2.0)'
+        description: 'Existing release tag to attach desktop installers to (e.g. v0.2.0)'
         required: true
         type: string
 
@@ -22,9 +22,7 @@ jobs:
         env:
           EVENT_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          TAG="${EVENT_TAG:-$INPUT_TAG}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        run: echo "tag=${EVENT_TAG:-$INPUT_TAG}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
@@ -52,7 +50,7 @@ jobs:
       - name: Build universal macOS bundle (.dmg)
         run: npm --prefix desktop run build -- --target universal-apple-darwin --bundles dmg
 
-      - name: Upload DMG to GitHub Release
+      - name: Upload macOS DMG to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -63,3 +61,102 @@ jobs:
             exit 1
           fi
           gh release upload "$TAG" "$DMG_PATH" --clobber
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Determine release tag
+        id: meta
+        shell: bash
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: echo "tag=${EVENT_TAG:-$INPUT_TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          npm ci
+          npm --prefix desktop ci
+
+      - name: Build Windows NSIS installer (.exe)
+        shell: bash
+        run: npm --prefix desktop run build -- --bundles nsis
+
+      - name: Upload Windows installer to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          EXE_PATH=$(find desktop/src-tauri/target/release/bundle/nsis -name '*-setup.exe' | head -n 1)
+          if [ -z "$EXE_PATH" ]; then
+            echo "No Windows NSIS .exe artifact found" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "$EXE_PATH" --clobber
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine release tag
+        id: meta
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: echo "tag=${EVENT_TAG:-$INPUT_TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm --prefix desktop ci
+
+      - name: Build Linux bundles (.deb and .AppImage)
+        run: npm --prefix desktop run build -- --bundles deb,appimage
+
+      - name: Upload Linux installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mapfile -t FILES < <(find desktop/src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.AppImage' \))
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No Linux bundle artifacts found" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber

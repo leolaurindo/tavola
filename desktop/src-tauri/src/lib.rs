@@ -1,5 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -13,7 +15,18 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 const DEFAULT_PORT: u16 = 4788;
+#[cfg(target_os = "macos")]
 const LAUNCH_AGENT_LABEL: &str = "dev.tavola.daemon";
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn apply_silent_flags(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 struct DaemonInner {
     child: Option<Child>,
@@ -68,7 +81,9 @@ fn is_daemon_healthy(port: u16) -> bool {
 }
 
 fn check_node_24(candidate: &Path) -> bool {
-    let Ok(out) = Command::new(candidate)
+    let mut cmd = Command::new(candidate);
+    apply_silent_flags(&mut cmd);
+    let Ok(out) = cmd
         .args(["-p", "process.versions.node.split('.')[0]"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -117,17 +132,60 @@ fn find_node_24() -> Option<PathBuf> {
         }
     }
 
-    let mut candidates: Vec<PathBuf> = vec![
-        PathBuf::from("node"),
-        PathBuf::from("/opt/homebrew/bin/node"),
-        PathBuf::from("/usr/local/bin/node"),
-    ];
+    // On Windows, probe `where node` silently first (handles nvm-windows, fnm, volta, standard install).
+    #[cfg(target_os = "windows")]
+    {
+        let mut where_cmd = Command::new("where");
+        apply_silent_flags(&mut where_cmd);
+        if let Ok(out) = where_cmd
+            .arg("node")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let p = PathBuf::from(trimmed);
+                        if p.exists() && check_node_24(&p) {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
-        candidates.push(h.join(".volta/bin/node"));
-        candidates.push(h.join(".local/bin/node"));
-        candidates.push(h.join(".hermes/node/bin/node"));
+    let mut candidates: Vec<PathBuf> = vec![PathBuf::from("node")];
+
+    #[cfg(unix)]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/node"));
+        candidates.push(PathBuf::from("/usr/local/bin/node"));
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            candidates.push(h.join(".volta/bin/node"));
+            candidates.push(h.join(".local/bin/node"));
+            candidates.push(h.join(".hermes/node/bin/node"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push(PathBuf::from(r"C:\Program Files\nodejs\node.exe"));
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            candidates.push(PathBuf::from(pf).join("nodejs").join("node.exe"));
+        }
+        if let Ok(nvm) = std::env::var("NVM_SYMLINK") {
+            candidates.push(PathBuf::from(nvm).join("node.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs").join("nodejs").join("node.exe"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            candidates.push(PathBuf::from(profile).join(".volta").join("bin").join("node.exe"));
+        }
     }
 
     for candidate in candidates {
@@ -193,7 +251,9 @@ fn start_daemon_if_needed(app: &AppHandle, state: &DaemonState) -> Result<String
         "Távola server entry file not found in application bundle.".to_string()
     })?;
 
-    let child = Command::new(&node)
+    let mut cmd = Command::new(&node);
+    apply_silent_flags(&mut cmd);
+    let child = cmd
         .arg(&entry)
         .env("TAVOLA_PORT", port.to_string())
         .stdin(Stdio::null())
@@ -344,7 +404,10 @@ pub fn run() {
                 ],
             )?;
 
+            #[cfg(target_os = "macos")]
             let tray_icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
+            #[cfg(not(target_os = "macos"))]
+            let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
 
             let builder = TrayIconBuilder::with_id("tavola-tray");
             #[cfg(target_os = "macos")]
