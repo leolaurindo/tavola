@@ -65,6 +65,15 @@ tavola start --open        # start the daemon and open http://127.0.0.1:4788
 tavola setup               # link agent skills + persistent macOS launchd daemon
 ```
 
+### Run with [`gixt`](https://github.com/leolaurindo/gixt) (macOS / Linux / Windows)
+
+If you use [gixt](https://github.com/leolaurindo/gixt), you can launch Távola (or open the UI if the daemon is already running) directly from the [public launcher gist](https://gist.github.com/rodrigo-om/522e8c0066dbc75594364db79baa98ca) (`tavola.sh` / `tavola.ps1`):
+
+```bash
+gixt run rodrigo-om/tavola                 # start daemon & open UI (or just open if running)
+gixt run rodrigo-om/tavola -- config get   # forward any CLI subcommand or flag
+```
+
 ### From source (for development)
 
 ```bash
