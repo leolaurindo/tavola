@@ -55,6 +55,10 @@ const loadAlertsPref = (): boolean => {
   }
 }
 
+/** Above this many characters, pasting into chat apps or agent prompts may truncate or lag. */
+const LARGE_COPY_CHARS = 100_000
+const LARGE_COPY_WARNED_KEY = 'tavola:large-copy-warned'
+
 const previewText = (raw: string): string => {
   const singleLine = raw.replace(/\s+/g, ' ').trim()
   return singleLine.length > 72 ? `${singleLine.slice(0, 72)}…` : singleLine
@@ -83,6 +87,7 @@ export const App = () => {
   const [summaryBodyDraft, setSummaryBodyDraft] = useState('')
   const [savingThread, setSavingThread] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [largeCopyChars, setLargeCopyChars] = useState<number | null>(null)
   const [showChannelModal, setShowChannelModal] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -519,6 +524,24 @@ export const App = () => {
       setExporting(false)
     }
   }
+
+  /** Warns once per browser-tab session when a copy is large enough to be awkward to paste. */
+  const handleCopied = (text: string) => {
+    if (text.length <= LARGE_COPY_CHARS) return
+    try {
+      if (sessionStorage.getItem(LARGE_COPY_WARNED_KEY)) return
+      sessionStorage.setItem(LARGE_COPY_WARNED_KEY, '1')
+    } catch {
+      // Storage unavailable: still warn, just without the once-per-session guard.
+    }
+    setLargeCopyChars(text.length)
+  }
+
+  useEffect(() => {
+    if (largeCopyChars === null) return
+    const id = setTimeout(() => setLargeCopyChars(null), 12_000)
+    return () => clearTimeout(id)
+  }, [largeCopyChars])
 
   const openSummaryEditor = () => {
     setSummaryTitleDraft(activeThreadMeta?.title ?? '')
@@ -1085,6 +1108,20 @@ export const App = () => {
 
         {error && <div className="error-banner">{error}</div>}
 
+        {largeCopyChars !== null && (
+          <div className="notice-toast" role="status">
+            <span>{t.largeCopyWarning(largeCopyChars)}</span>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setLargeCopyChars(null)}
+              aria-label={t.close}
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {activeThreadId && (
           <>
             <div className="thread-banner">
@@ -1121,6 +1158,7 @@ export const App = () => {
                   t={t}
                   title={t.copyThreadTitle}
                   variant="inline"
+                  onCopied={handleCopied}
                 >
                   {t.copyThread}
                 </CopyButton>
@@ -1484,6 +1522,7 @@ export const App = () => {
                             t={t}
                             title={t.copyThreadTitle}
                             variant="inline"
+                            onCopied={handleCopied}
                             buttonClass="thread-footer-btn"
                           >
                             {t.copyThread}

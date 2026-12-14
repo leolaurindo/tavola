@@ -68,6 +68,8 @@ const EN = {
   copyThreadTitle: 'Copy this thread (with replies and summary) as Markdown',
   exportThreadBtn: 'Export thread',
   exporting: 'Exporting…',
+  largeCopyWarning: (chars: number) =>
+    `Copied a large chunk (~${Math.round(chars / 1000)}k characters). Some apps and agent prompts may cut it off or lag when pasting — use Export to download it as a file instead.`,
   exportChatTitle: 'Download this whole chat (with threads) as a .md file',
   exportThreadTitle: 'Download this thread as a .md file',
   providerLabels: {
@@ -246,6 +248,8 @@ const PT_BR: Messages = {
   copyThreadTitle: 'Copiar esta thread (com respostas e resumo) em Markdown',
   exportThreadBtn: 'Exportar thread',
   exporting: 'Exportando…',
+  largeCopyWarning: (chars: number) =>
+    `Você copiou um conteúdo grande (~${Math.round(chars / 1000)} mil caracteres). Alguns apps e prompts de agentes podem cortar ou travar ao colar — use Exportar para baixar como arquivo.`,
   exportChatTitle: 'Baixar esta conversa inteira (com threads) como arquivo .md',
   exportThreadTitle: 'Baixar esta thread como arquivo .md',
   providerLabels: {

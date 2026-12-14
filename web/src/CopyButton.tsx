@@ -15,6 +15,8 @@ type CopyButtonProps = {
   variant?: 'message' | 'inline'
   /** Base button classes; defaults to the ghost button style. */
   buttonClass?: string
+  /** Called with the copied text after a successful copy. */
+  onCopied?: (text: string) => void
 }
 
 const legacyCopy = (text: string): void => {
@@ -32,12 +34,13 @@ const legacyCopy = (text: string): void => {
   }
 }
 
-const writeClipboard = async (source: string | (() => Promise<string>)): Promise<void> => {
+/** Writes to the clipboard and resolves with the text that was copied. */
+const writeClipboard = async (source: string | (() => Promise<string>)): Promise<string> => {
   const modern = Boolean(navigator.clipboard && window.isSecureContext)
   if (typeof source === 'string') {
     if (modern) await navigator.clipboard.writeText(source)
     else legacyCopy(source)
-    return
+    return source
   }
   // Pass the pending text straight to the clipboard so the click's user activation is kept
   // while the content is still being fetched (required by Safari, harmless elsewhere).
@@ -47,7 +50,7 @@ const writeClipboard = async (source: string | (() => Promise<string>)): Promise
     pendingBlob.catch(() => {}) // Rejection is surfaced via `pendingText` below.
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'text/plain': pendingBlob })])
-      return
+      return await pendingText
     } catch {
       // Clipboard refused the deferred item; retry with plain text below.
     }
@@ -55,6 +58,7 @@ const writeClipboard = async (source: string | (() => Promise<string>)): Promise
   const text = await pendingText
   if (modern) await navigator.clipboard.writeText(text)
   else legacyCopy(text)
+  return text
 }
 
 /** Copies Markdown to the clipboard, showing a check (or cross) for 1.5s. */
@@ -65,6 +69,7 @@ export const CopyButton = ({
   children,
   variant = 'message',
   buttonClass = 'btn ghost',
+  onCopied,
 }: CopyButtonProps) => {
   const [state, setState] = useState<'idle' | 'busy' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -80,8 +85,9 @@ export const CopyButton = ({
     if (state === 'busy') return
     setState('busy')
     try {
-      await writeClipboard(text)
+      const copied = await writeClipboard(text)
       setState('copied')
+      onCopied?.(copied)
     } catch {
       setState('failed')
     }

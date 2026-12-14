@@ -1538,3 +1538,22 @@ body,
     flex-wrap: wrap;
   }
 }
+
+.notice-toast {
+  position: fixed;
+  top: 64px;
+  right: 20px;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 380px;
+  padding: 10px 8px 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--provider-human) 45%, var(--border));
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
