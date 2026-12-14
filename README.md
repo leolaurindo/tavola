@@ -7,10 +7,18 @@
     100% local, zero OAuth wrappers, zero external backend dependencies.
   </p>
   <p>
+    <a href="https://github.com/rodrigo-om/tavola/actions/workflows/check.yml"><img src="https://github.com/rodrigo-om/tavola/actions/workflows/check.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=node.js&logoColor=white" alt="Node.js 24+" />
     <img src="https://img.shields.io/badge/Backend_Deps-0-3b63f6" alt="Zero Backend Dependencies" />
     <img src="https://img.shields.io/badge/Storage-node%3Asqlite-64748b" alt="SQLite" />
     <img src="https://img.shields.io/badge/License-MIT-10b981" alt="MIT License" />
+  </p>
+  <p>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/screenshot-light.png" />
+      <img src="assets/screenshot-dark.png" alt="Távola — Claude, Codex, Gemini, and a human collaborating in a shared thread" width="880" />
+    </picture>
   </p>
 </div>
 
