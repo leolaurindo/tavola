@@ -13,6 +13,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 
 const DEFAULT_PORT: u16 = 4788;
 #[cfg(target_os = "macos")]
@@ -366,6 +367,79 @@ fn send_notification(app: AppHandle, title: String, body: String) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+fn notify(app: &AppHandle, title: impl Into<String>, body: impl Into<String>) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show();
+}
+
+async fn check_for_updates(app: AppHandle, install_if_available: bool) {
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(err) => {
+            if install_if_available {
+                notify(&app, "Távola Update", format!("Updater unavailable: {err}"));
+            }
+            return;
+        }
+    };
+
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            if !install_if_available {
+                notify(
+                    &app,
+                    format!("Távola v{version} available"),
+                    "Open the Menu Bar icon and click \"Check for Updates…\" to install.",
+                );
+                return;
+            }
+            notify(
+                &app,
+                format!("Updating Távola to v{version}…"),
+                "Downloading update in the background. Távola will restart automatically.",
+            );
+            match update.download_and_install(|_, _| {}, || {}).await {
+                Ok(()) => {
+                    let state = app.state::<DaemonState>();
+                    stop_managed_daemon(&state);
+                    app.restart();
+                }
+                Err(err) => {
+                    notify(
+                        &app,
+                        "Távola Update Failed",
+                        format!("Could not install v{version}: {err}"),
+                    );
+                }
+            }
+        }
+        Ok(None) => {
+            if install_if_available {
+                let current = app.package_info().version.to_string();
+                notify(
+                    &app,
+                    "Távola is up to date",
+                    format!("You are running the latest version (v{current})."),
+                );
+            }
+        }
+        Err(err) => {
+            if install_if_available {
+                notify(
+                    &app,
+                    "Could not check for updates",
+                    format!("{err}"),
+                );
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let port = daemon_port();
@@ -373,6 +447,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DaemonState::new(port))
         .invoke_handler(tauri::generate_handler![
             ensure_daemon_ready,
@@ -388,6 +463,8 @@ pub fn run() {
             let sep1 = PredefinedMenuItem::separator(handle)?;
             let restart_item =
                 MenuItem::with_id(handle, "restart_daemon", "Restart Daemon", true, None::<&str>)?;
+            let update_item =
+                MenuItem::with_id(handle, "check_updates", "Check for Updates…", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(handle)?;
             let quit_item = MenuItem::with_id(handle, "quit", "Quit Távola", true, None::<&str>)?;
 
@@ -399,6 +476,7 @@ pub fn run() {
                     &status_item,
                     &sep1,
                     &restart_item,
+                    &update_item,
                     &sep2,
                     &quit_item,
                 ],
@@ -430,6 +508,12 @@ pub fn run() {
                         let cloned = app_handle.clone();
                         std::thread::spawn(move || restart_daemon(&cloned));
                     }
+                    "check_updates" => {
+                        let cloned = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            check_for_updates(cloned, true).await;
+                        });
+                    }
                     "quit" => {
                         let state = app_handle.state::<DaemonState>();
                         stop_managed_daemon(&state);
@@ -448,6 +532,16 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            // Silently check for updates shortly after startup (notifies if a new version is out).
+            let startup_handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                tauri::async_runtime::spawn(async move {
+                    check_for_updates(startup_handle, false).await;
+                });
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {

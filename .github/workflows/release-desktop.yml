@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to attach desktop installers to (e.g. v0.2.0)'
+        description: 'Existing release tag to attach desktop installers to (e.g. v0.3.0)'
         required: true
         type: string
 
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - name: Determine release tag
         id: meta
@@ -47,20 +47,26 @@ jobs:
           npm ci
           npm --prefix desktop ci
 
-      - name: Build universal macOS bundle (.dmg)
-        run: npm --prefix desktop run build -- --target universal-apple-darwin --bundles dmg
+      - name: Build universal macOS bundle (.dmg + updater .app.tar.gz)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm --prefix desktop run build -- --target universal-apple-darwin --bundles app,dmg
 
-      - name: Upload macOS DMG to GitHub Release
+      - name: Upload macOS artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          DMG_PATH=$(find desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n 1)
-          if [ -z "$DMG_PATH" ]; then
-            echo "No .dmg artifact found" >&2
+          FILES=()
+          while IFS= read -r f; do FILES+=("$f"); done < <(
+            find desktop/src-tauri/target/universal-apple-darwin/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \)
+          )
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No macOS artifacts found" >&2
             exit 1
           fi
-          gh release upload "$TAG" "$DMG_PATH" --clobber
+          gh release upload "$TAG" "${FILES[@]}" --clobber
 
   build-windows:
     runs-on: windows-latest
@@ -94,22 +100,28 @@ jobs:
           npm ci
           npm --prefix desktop ci
 
-      - name: Build Windows NSIS installer (.exe)
+      - name: Build Windows NSIS installer (.exe + updater .sig)
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm --prefix desktop run build -- --bundles nsis
 
-      - name: Upload Windows installer to GitHub Release
+      - name: Upload Windows artifacts to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          EXE_PATH=$(find desktop/src-tauri/target/release/bundle/nsis -name '*-setup.exe' | head -n 1)
-          if [ -z "$EXE_PATH" ]; then
-            echo "No Windows NSIS .exe artifact found" >&2
+          FILES=()
+          while IFS= read -r f; do FILES+=("$f"); done < <(
+            find desktop/src-tauri/target/release/bundle/nsis -maxdepth 1 -type f \( -name '*-setup.exe' -o -name '*-setup.exe.sig' \)
+          )
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No Windows NSIS artifacts found" >&2
             exit 1
           fi
-          gh release upload "$TAG" "$EXE_PATH" --clobber
+          gh release upload "$TAG" "${FILES[@]}" --clobber
 
   build-linux:
     runs-on: ubuntu-latest
@@ -146,17 +158,104 @@ jobs:
           npm ci
           npm --prefix desktop ci
 
-      - name: Build Linux bundles (.deb and .AppImage)
+      - name: Build Linux bundles (.deb, .AppImage + updater .sig)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm --prefix desktop run build -- --bundles deb,appimage
 
-      - name: Upload Linux installers to GitHub Release
+      - name: Upload Linux artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          mapfile -t FILES < <(find desktop/src-tauri/target/release/bundle -maxdepth 2 -type f \( -name '*.deb' -o \( -name '*.AppImage' ! -name 'linuxdeploy*' \) \))
+          mapfile -t FILES < <(find desktop/src-tauri/target/release/bundle -maxdepth 2 -type f \( -name '*.deb' -o \( -name '*.AppImage' ! -name 'linuxdeploy*' \) -o \( -name '*.AppImage.sig' ! -name 'linuxdeploy*' \) \))
           if [ "${#FILES[@]}" -eq 0 ]; then
             echo "No Linux bundle artifacts found" >&2
             exit 1
           fi
           gh release upload "$TAG" "${FILES[@]}" --clobber
+
+  publish-updater-manifest:
+    needs: [build-macos, build-windows, build-linux]
+    if: always() && (needs.build-macos.result == 'success' || needs.build-windows.result == 'success' || needs.build-linux.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine release tag
+        id: meta
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: echo "tag=${EVENT_TAG:-$INPUT_TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Generate and upload Tauri updater latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p updater-sigs
+          gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir updater-sigs || true
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+
+            const tag = process.env.TAG;
+            const repo = process.env.REPO;
+            const version = tag.replace(/^v/, "");
+            const relJson = JSON.parse(
+              execFileSync("gh", ["release", "view", tag, "--repo", repo, "--json", "assets,body,publishedAt"], { encoding: "utf8" })
+            );
+
+            const assets = relJson.assets || [];
+            const readSig = (assetName) => {
+              const p = path.join("updater-sigs", `${assetName}.sig`);
+              return fs.existsSync(p) ? fs.readFileSync(p, "utf8").trim() : null;
+            };
+
+            const platforms = {};
+            const macTar = assets.find((a) => a.name.endsWith(".app.tar.gz"));
+            if (macTar) {
+              const sig = readSig(macTar.name);
+              if (sig) {
+                platforms["darwin-aarch64"] = { signature: sig, url: macTar.url };
+                platforms["darwin-x86_64"] = { signature: sig, url: macTar.url };
+              }
+            }
+
+            const winExe = assets.find((a) => a.name.endsWith("-setup.exe"));
+            if (winExe) {
+              const sig = readSig(winExe.name);
+              if (sig) {
+                platforms["windows-x86_64"] = { signature: sig, url: winExe.url };
+              }
+            }
+
+            const linuxAppImage = assets.find((a) => a.name.endsWith(".AppImage") && !a.name.startsWith("linuxdeploy"));
+            if (linuxAppImage) {
+              const sig = readSig(linuxAppImage.name);
+              if (sig) {
+                platforms["linux-x86_64"] = { signature: sig, url: linuxAppImage.url };
+              }
+            }
+
+            if (Object.keys(platforms).length === 0) {
+              console.error("No signed updater artifacts found; skipping latest.json");
+              process.exit(1);
+            }
+
+            const manifest = {
+              version,
+              notes: (relJson.body || "").trim() || `Távola ${tag}`,
+              pub_date: relJson.publishedAt || new Date().toISOString(),
+              platforms,
+            };
+            fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
+            console.log("Generated latest.json for platforms:", Object.keys(platforms).join(", "));
+          '
+          gh release upload "$TAG" latest.json --repo "$REPO" --clobber

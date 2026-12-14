@@ -30,6 +30,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "icon": [
       "icons/32x32.png",
@@ -47,6 +48,14 @@
     },
     "macOS": {
       "minimumSystemVersion": "12.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU2QjYzMzk4MkQwMDQyMDUKUldRRlFnQXRtRE8yVmxiM2JaN0RiTEd1dlJHbzJBNHNjVlA0MHMyVFhIc2FUQ04zVXBWM0ttQnUK",
+      "endpoints": [
+        "https://github.com/rodrigo-om/tavola/releases/latest/download/latest.json"
+      ]
     }
   }
 }
