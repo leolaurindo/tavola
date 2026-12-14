@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
+import { WEB_DIST_DIR } from './paths.ts'
 import { createTavola } from './board.ts'
 
 const MIME: Record<string, string> = {
@@ -18,7 +19,7 @@ const dataDir = process.env.TAVOLA_DATA ?? join(homedir(), '.tavola')
 const dbPath = process.env.TAVOLA_DB ?? join(dataDir, 'db.sqlite')
 const host = process.env.TAVOLA_HOST ?? '127.0.0.1'
 const port = Number.parseInt(process.env.TAVOLA_PORT ?? '4788', 10)
-const distDir = resolve(import.meta.dirname, '..', 'web', 'dist')
+const distDir = WEB_DIST_DIR
 
 const tavola = createTavola({ dbPath })
 

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { userInfo } from 'node:os'
-import { resolve } from 'node:path'
+import { BIN_ENTRY, MCP_ENTRY } from './paths.ts'
 import {
   formatWatchNotice,
   isDmChannelId,
@@ -22,8 +22,8 @@ import { openStore } from './db.ts'
 
 const MAX_BODY_BYTES = 256 * 1024
 const MAX_WATCH_CONTEXT_MESSAGES = 8
-const MCP_PATH = resolve(import.meta.dirname, '..', 'mcp', 'server.ts')
-const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
+const MCP_PATH = MCP_ENTRY
+const CLI_PATH = BIN_ENTRY
 
 const detectDefaultHandle = (): string => {
   try {

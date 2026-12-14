@@ -10,12 +10,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, platform, userInfo } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
+import { BIN_ENTRY, PACKAGE_ROOT, SERVER_ENTRY, SKILL_DIR } from '../server/paths.ts'
 
-const REPO_ROOT = resolve(import.meta.dirname, '..')
-const CLI_PATH = join(REPO_ROOT, 'cli', 'tavola.ts')
-const SERVER_PATH = join(REPO_ROOT, 'server', 'index.ts')
-const SKILL_SRC = join(REPO_ROOT, 'skills', 'tavola')
+const REPO_ROOT = PACKAGE_ROOT
+const CLI_PATH = BIN_ENTRY
+const LEGACY_CLI_PATH = join(REPO_ROOT, 'cli', 'tavola.ts')
+const SERVER_PATH = SERVER_ENTRY
+const SKILL_SRC = SKILL_DIR
 const DATA_DIR = process.env.TAVOLA_DATA ?? join(homedir(), '.tavola')
 const BIN_LINK = join(homedir(), '.local', 'bin', 'tavola')
 const LAUNCH_AGENT_LABEL = 'dev.tavola.daemon'
@@ -146,7 +148,7 @@ const uninstall = () => {
     unlinkSync(PLIST_PATH)
     process.stdout.write(`Removed macOS LaunchAgent (${PLIST_PATH}).\n`)
   }
-  if (removeOwnedSymlink(CLI_PATH, BIN_LINK)) {
+  if (removeOwnedSymlink(CLI_PATH, BIN_LINK) || removeOwnedSymlink(LEGACY_CLI_PATH, BIN_LINK)) {
     process.stdout.write(`Removed ${BIN_LINK}.\n`)
   }
   for (const target of SKILL_TARGETS) {
@@ -158,6 +160,14 @@ const uninstall = () => {
 }
 
 const install = () => {
+  if (REPO_ROOT.includes(`${join('.npm', '_npx')}`)) {
+    process.stderr.write(
+      'Detected ephemeral npx cache directory. To install persistent skills/daemon, install globally first:\n' +
+        '  npm install -g tavola && tavola setup\n',
+    )
+    process.exit(1)
+  }
+
   chmodSync(CLI_PATH, 0o755)
   ensureSymlink(CLI_PATH, BIN_LINK)
   process.stdout.write(`Linked CLI: ${BIN_LINK} -> ${CLI_PATH}\n`)

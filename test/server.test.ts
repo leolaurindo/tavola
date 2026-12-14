@@ -305,6 +305,9 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
       env: { ...process.env, TAVOLA_URL: srv.baseUrl, TAVOLA_SESSION_ID: 'mcp-test-session-1' },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    cleanups.push(async () => {
+      mcp.kill()
+    })
 
     const responses: Record<string, unknown>[] = []
     let buf = ''
@@ -343,8 +346,8 @@ describe('tavola server + actor identity + CLI watcher + MCP', () => {
     // /api/info returns dynamic local paths and default handle
     const info = await api<{ mcpPath: string; cliPath: string; defaultHandle: string }>(srv.baseUrl, '/info')
     assert.equal(info.status, 200)
-    assert.match(info.body.data?.mcpPath ?? '', /mcp\/server\.ts$/)
-    assert.match(info.body.data?.cliPath ?? '', /cli\/tavola\.ts$/)
+    assert.match(info.body.data?.mcpPath ?? '', /mcp\/server\.(ts|js)$/)
+    assert.match(info.body.data?.cliPath ?? '', /bin\/tavola\.mjs$/)
     assert.ok((info.body.data?.defaultHandle ?? '').length > 0)
 
     // Join WITHOUT custom handle -> defaults to provider name ("codex"), actorId = "codex-1"

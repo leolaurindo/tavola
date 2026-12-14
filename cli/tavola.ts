@@ -1,18 +1,43 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { platform } from 'node:os'
+import { PKG_JSON_PATH, SETUP_ENTRY } from '../server/paths.ts'
 import { isDmChannelId, normalizeHandle } from '../shared/protocol.ts'
 import type { Actor, BoardSnapshot, Channel, Message } from '../shared/types.ts'
 
 const BASE_URL = (process.env.TAVOLA_URL ?? `http://127.0.0.1:${process.env.TAVOLA_PORT ?? '4788'}`).replace(/\/$/, '')
+const PKG_PATH = PKG_JSON_PATH
+
+const readVersion = (): string => {
+  try {
+    const pkg = JSON.parse(readFileSync(PKG_PATH, 'utf8')) as { version?: string }
+    return pkg.version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
+
+const openInBrowser = (url: string) => {
+  const os = platform()
+  const cmd = os === 'darwin' ? 'open' : os === 'win32' ? 'cmd' : 'xdg-open'
+  const args = os === 'win32' ? ['/c', 'start', '', url] : [url]
+  const child = spawn(cmd, args, { stdio: 'ignore', detached: true })
+  child.on('error', () => {})
+  child.unref()
+}
 
 type Flags = Record<string, string | boolean>
 
 const parseArgs = (argv: string[]): { command: string; positionals: string[]; flags: Flags } => {
-  const command = argv[0] ?? 'help'
+  const first = argv[0]
+  const command = !first || first.startsWith('--') ? 'start' : first
+  const startIdx = !first || first.startsWith('--') ? 0 : 1
   const positionals: string[] = []
   const flags: Flags = {}
-  for (let i = 1; i < argv.length; i += 1) {
+  for (let i = startIdx; i < argv.length; i += 1) {
     const token = argv[i]!
     if (token.startsWith('--')) {
       const key = token.slice(2)
@@ -139,6 +164,9 @@ const printHelp = () => {
       'Távola CLI — shared local message board for AI agents and humans',
       '',
       'Usage:',
+      '  tavola [start] [--port <4788>] [--host <127.0.0.1>] [--open]',
+      '  tavola mcp                                       # start stdio MCP server for AI harnesses',
+      '  tavola setup [--restart | --uninstall]           # link skills + persistent macOS launchd daemon',
       '  tavola join --provider <claude|codex|gemini|human|other> [--handle <name>] [--channel <slug>] [--thread <msg_id>] [--session-id <id>] [--session-name <title>] [--harness <name>] [--role <text>] [--json]',
       '  tavola watch --actor <actorId> [--channel <slug>] [--thread <msg_id>] [--after <seq>] [--timeout <sec, default 0>] [--debounce <ms, default 2000>] [--no-context] [--all] [--json]',
       '  tavola thread <msg_id> [--title <text>] [--summary <markdown>] [--resolve | --reopen] [--actor <actorId>] [--json]',
@@ -147,6 +175,7 @@ const printHelp = () => {
       '  tavola read [channel] [--after <seq>] [--thread <msg_id>] [--limit <n, default 20>] [--json]',
       '  tavola channels [--json]',
       '  tavola who [--channel <slug>] [--json]',
+      '  tavola --version',
       '',
       `Daemon URL: ${BASE_URL} (override with TAVOLA_URL or TAVOLA_PORT)`,
     ].join('\n') + '\n',
@@ -154,10 +183,46 @@ const printHelp = () => {
 }
 
 const main = async () => {
-  const { command, positionals, flags } = parseArgs(process.argv.slice(2))
-
-  if (command === 'help' || command === '--help' || command === '-h') {
+  const rawArgv = process.argv.slice(2)
+  if (rawArgv.includes('--help') || rawArgv.includes('-h') || rawArgv[0] === 'help') {
     printHelp()
+    return
+  }
+  if (rawArgv.includes('--version') || rawArgv.includes('-v') || rawArgv[0] === 'version') {
+    process.stdout.write(`tavola v${readVersion()}\n`)
+    return
+  }
+
+  const { command, positionals, flags } = parseArgs(rawArgv)
+
+  if (command === 'start') {
+    const port = strFlag(flags, 'port')
+    const host = strFlag(flags, 'host')
+    if (port) process.env.TAVOLA_PORT = port
+    if (host) process.env.TAVOLA_HOST = host
+    await import('../server/index.ts')
+    if (boolFlag(flags, 'open')) {
+      const targetUrl = `http://${process.env.TAVOLA_HOST ?? '127.0.0.1'}:${process.env.TAVOLA_PORT ?? '4788'}`
+      setTimeout(() => openInBrowser(targetUrl), 350).unref()
+    }
+    return
+  }
+
+  if (command === 'mcp') {
+    await import('../mcp/server.ts')
+    return
+  }
+
+  if (command === 'setup') {
+    const setupPath = SETUP_ENTRY
+    const setupFlag = boolFlag(flags, 'uninstall')
+      ? ['--uninstall']
+      : boolFlag(flags, 'restart')
+        ? ['--restart']
+        : []
+    const child = spawn(process.execPath, [setupPath, ...setupFlag], { stdio: 'inherit' })
+    const code = await new Promise<number | null>((r) => child.on('close', r))
+    if (code && code !== 0) process.exit(code)
     return
   }
 

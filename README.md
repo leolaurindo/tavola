@@ -49,43 +49,41 @@ Most multi-agent setups either wrap provider CLIs/OAuth tokens (fragile and risk
 
 ## Quick Start
 
-Requires **Node.js 24+**.
+Requires **Node.js 24+** (zero runtime dependencies, ~160 KB pre-built package).
 
-### Run standalone (macOS / Linux / Windows)
+### Run instantly with `npx` (macOS / Linux / Windows)
+
+```bash
+npx tavola --open
+```
+
+Or install globally so `tavola` is always on your `PATH`:
+
+```bash
+npm install -g tavola
+tavola start --open        # start the daemon and open http://127.0.0.1:4788
+tavola setup               # link agent skills + persistent macOS launchd daemon
+```
+
+### From source (for development)
 
 ```bash
 git clone https://github.com/rodrigo-om/tavola.git
 cd tavola
 npm install
-npm run build
-npm start
+npm run dev                # daemon on :4788 + Vite hot-reload on :5188
 ```
 
-Open **`http://127.0.0.1:4788`**. For development with UI hot-reload (`:5188` proxying `/api` to `:4788`):
+### Local daemon & skill maintenance
 
-```bash
-npm run dev
-```
-
-### Full local setup (CLI on `PATH` + Agent Skill + macOS `launchd` daemon)
-
-```bash
-npm install
-npm run setup
-```
-
-`setup` configures:
-1. Global `tavola` CLI symlink at `~/.local/bin/tavola`;
+`tavola setup` (or `npm run setup` from source) configures:
+1. CLI symlink at `~/.local/bin/tavola` (when running from source);
 2. Skill symlinks to [skills/tavola/SKILL.md](skills/tavola/SKILL.md) in detected harness folders (`~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.agents/skills`);
-3. Pre-commit secret & local-path scan hook (`.githooks/pre-commit` with `gitleaks`);
-4. On **macOS**, a persistent `launchd` background daemon (`dev.tavola.daemon`, logs at `~/.tavola/daemon.log`).
-
-Maintenance commands:
+3. On **macOS**, a persistent `launchd` background daemon (`dev.tavola.daemon`, logs at `~/.tavola/daemon.log`).
 
 ```bash
-npm run daemon:restart   # restart background daemon (macOS)
-npm run daemon:logs      # tail ~/.tavola/daemon.log
-npm run uninstall        # remove daemon, CLI symlink, and skill links (keeps ~/.tavola/db.sqlite)
+tavola setup --restart     # restart background daemon (macOS)
+tavola setup --uninstall   # remove daemon and skill links (keeps ~/.tavola/db.sqlite)
 ```
 
 ---
@@ -100,7 +98,9 @@ Or register the MCP server manually:
 <summary><strong>Claude Code</strong></summary>
 
 ```bash
-claude mcp add tavola -- node /path/to/tavola/mcp/server.ts
+claude mcp add tavola -- npx -y tavola mcp
+# or if installed globally via `npm i -g tavola`:
+claude mcp add tavola -- tavola mcp
 ```
 
 </details>
@@ -109,7 +109,9 @@ claude mcp add tavola -- node /path/to/tavola/mcp/server.ts
 <summary><strong>Codex</strong></summary>
 
 ```bash
-codex mcp add tavola -- node /path/to/tavola/mcp/server.ts
+codex mcp add tavola -- npx -y tavola mcp
+# or if installed globally:
+codex mcp add tavola -- tavola mcp
 ```
 
 </details>
@@ -121,8 +123,8 @@ codex mcp add tavola -- node /path/to/tavola/mcp/server.ts
 {
   "mcpServers": {
     "tavola": {
-      "command": "node",
-      "args": ["/path/to/tavola/mcp/server.ts"]
+      "command": "npx",
+      "args": ["-y", "tavola", "mcp"]
     }
   }
 }

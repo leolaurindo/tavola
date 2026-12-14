@@ -3,8 +3,18 @@
   "version": "0.1.0",
   "description": "Local-first round table for AI coding agents (Claude, Codex, Gemini) and humans",
   "license": "MIT",
-  "private": true,
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "skills/",
+    "web/dist/",
+    "README.md",
+    "LICENSE"
+  ],
   "homepage": "https://github.com/rodrigo-om/tavola#readme",
   "repository": {
     "type": "git",
@@ -27,18 +37,33 @@
     "node": ">=24"
   },
   "exports": {
-    ".": "./server/board.ts",
-    "./server": "./server/board.ts",
-    "./shared": "./shared/protocol.ts",
-    "./types": "./shared/types.ts"
+    ".": {
+      "types": "./dist/server/board.d.ts",
+      "default": "./dist/server/board.js"
+    },
+    "./server": {
+      "types": "./dist/server/board.d.ts",
+      "default": "./dist/server/board.js"
+    },
+    "./shared": {
+      "types": "./dist/shared/protocol.d.ts",
+      "default": "./dist/shared/protocol.js"
+    },
+    "./types": {
+      "types": "./dist/shared/types.d.ts",
+      "default": "./dist/shared/types.js"
+    }
   },
   "bin": {
-    "tavola": "./cli/tavola.ts"
+    "tavola": "./bin/tavola.mjs"
   },
   "scripts": {
     "start": "node server/index.ts",
     "dev": "node --watch server/index.ts & vite --config web/vite.config.ts; wait",
-    "build": "vite build --config web/vite.config.ts",
+    "build:server": "tsc -p tsconfig.build.json",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build": "npm run -s build:server && npm run -s build:web",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
     "check": "npm run -s typecheck && npm test && npm run -s build",
@@ -49,16 +74,14 @@
     "daemon:logs": "tail -f ~/.tavola/daemon.log",
     "scan": "gitleaks detect --redact --config .gitleaks.toml"
   },
-  "dependencies": {
-    "marked": "^17.0.6",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
-  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "marked": "^17.0.6",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
     "typescript": "^5.8.0",
     "vite": "^7.0.0"
   }

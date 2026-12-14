@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { BIN_ENTRY, SKILL_FILE } from '../server/paths.ts'
 import type { Actor, BoardSnapshot, Channel, Message, ThreadMeta } from '../shared/types.ts'
 import { MCP_INSTRUCTIONS, TOOLS } from './tools.ts'
 
 const BASE_URL = (process.env.TAVOLA_URL ?? `http://127.0.0.1:${process.env.TAVOLA_PORT ?? '4788'}`).replace(/\/$/, '')
-const CLI_PATH = resolve(import.meta.dirname, '..', 'cli', 'tavola.ts')
-const SKILL_PATH = resolve(import.meta.dirname, '..', 'skills', 'tavola', 'SKILL.md')
+const CLI_PATH = BIN_ENTRY
+const SKILL_PATH = SKILL_FILE
 const SKILL_URI = 'skill://tavola/SKILL.md'
 
 const detectHarness = (): string => {
