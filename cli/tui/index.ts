@@ -5,16 +5,17 @@ import { exportFilename } from '../../shared/export.ts'
 import { normalizeHandle } from '../../shared/protocol.ts'
 import type { Message } from '../../shared/types.ts'
 import { createAdmin } from './admin.ts'
+import { alertText } from './alerts.ts'
 import { ApiError, createClient } from './client.ts'
 import { copyToClipboard } from './clipboard.ts'
 import { channelMarkdown, channelRef, codeBlocks, links, messagesMarkdown, quote, threadMarkdown } from './content.ts'
 import { createEditor, type Editor } from './editor.ts'
-import type { MouseEvent } from './mouse.ts'
+import type { MouseEvent } from './input.ts'
 import { loadPrefs, loadReadSeqs, readStatePath, savePrefs, saveReadSeqs } from './readstate.ts'
 import { createStore } from './store.ts'
 import { S } from './style.ts'
 import { createTerminal, type Key } from './term.ts'
-import { type Frame, render, scopeMessages, switcherItems, type Ui } from './view.ts'
+import { type Frame, render, scopeMessages, snippet, switcherItems, type Ui } from './view.ts'
 
 const PAGE = 200
 const HISTORY_MAX = 100
@@ -121,6 +122,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   let ctrlX = false
   let loadingOlder = false
   let drawQueued = false
+  let alerts = prefs.alerts !== false
   let onConfirm: (() => Promise<void>) | null = null
 
   // ── Rendering ────────────────────────────────────────────────────────────────
@@ -438,6 +440,10 @@ export const run = async (argv: readonly string[]): Promise<void> => {
         term.setMouse(!term.mouse)
         savePrefs(statePath, { mouse: term.mouse })
         return notify(term.mouse ? 'Mouse on. Hold Shift to select text.' : 'Mouse off.', S.ok)
+      case 'alerts':
+        alerts = !alerts
+        savePrefs(statePath, { alerts })
+        return notify(alerts ? 'Alerts on: mentions, direct messages and paused agents.' : 'Alerts off.', S.ok)
       case 'export':
         return exportScope()
       case 'c':
@@ -461,6 +467,22 @@ export const run = async (argv: readonly string[]): Promise<void> => {
         const res = await client.updateThread({ threadId: ui.threadId, status: cmd === 'resolve' ? 'resolved' : 'open' })
         store.apply({ type: 'thread.updated', thread: res.thread }, ui.channelId)
         return notify(cmd === 'resolve' ? 'Thread resolved.' : 'Thread reopened.', S.ok)
+      }
+      case 'title':
+      case 'summary': {
+        const field = cmd.toLowerCase() as 'title' | 'summary'
+        if (!ui.threadId) return notify(`/${field} only works inside a thread.`)
+        const text = line.slice(1 + cmd.length).trim() // keeps line breaks, unlike `arg`
+        if (!text) {
+          const now = store.threads.get(ui.threadId)?.[field]
+          if (!now) return notify(`No ${field} yet. Set one with /${field} <text>`, S.dim)
+          editor.setText(`/${field} ${now}`)
+          return notify('Edit and press Enter to save.', S.dim)
+        }
+        const value = text === '--clear' ? '' : text
+        const res = await client.updateThread({ threadId: ui.threadId, [field]: value })
+        store.apply({ type: 'thread.updated', thread: res.thread }, ui.channelId)
+        return notify(`Thread ${field} ${value ? 'saved' : 'cleared'}.`, S.ok)
       }
       default:
         if (await admin(cmd.toLowerCase(), rest)) return
@@ -753,6 +775,15 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   const stop = client.subscribe(
     (event) => {
       store.apply(event, ui.channelId)
+      if (event.type === 'message.posted' && alerts) {
+        const m = event.message
+        const viewing = m.channelId === ui.channelId && term.focused
+        const text = viewing ? null : alertText(m, store.channels.get(m.channelId), identity.handle)
+        if (text) {
+          term.bell()
+          notify(`${text}: ${snippet(m.body)}`, S.warn)
+        }
+      }
       if (event.type === 'channel.deleted' && event.channelId === ui.channelId) goHome()
       if (!ui.channelId && event.type === 'channel.created') openChannel(event.channel.id)
       schedule()

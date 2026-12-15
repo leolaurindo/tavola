@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgents, parseTurns } from '../../cli/tui/admin.ts'
-import { createMouseFilter, type MouseEvent } from '../../cli/tui/mouse.ts'
+import { alertText } from '../../cli/tui/alerts.ts'
+import { createInputFilter, type MouseEvent } from '../../cli/tui/input.ts'
 import { loadPrefs, loadReadSeqs, savePrefs, saveReadSeqs } from '../../cli/tui/readstate.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
@@ -336,9 +337,10 @@ describe('tui mouse input', () => {
   const run = (chunks: (string | Buffer)[]) => {
     const events: MouseEvent[] = []
     const rest: Buffer[] = []
-    const feed = createMouseFilter((d) => rest.push(d), (e) => events.push(e))
+    const focus: boolean[] = []
+    const feed = createInputFilter((d) => rest.push(d), (e) => events.push(e), (f) => focus.push(f))
     for (const c of chunks) feed(c)
-    return { events, rest: Buffer.concat(rest).toString('utf8') }
+    return { focus, events, rest: Buffer.concat(rest).toString('utf8') }
   }
 
   it('extracts clicks and wheel steps, leaving typed text and keys alone', () => {
@@ -356,5 +358,29 @@ describe('tui mouse input', () => {
     const { events, rest } = run(['\x1b[<0;1', '2;3M', e.subarray(0, 1), e.subarray(1), '\x1b'])
     assert.deepEqual(events, [{ type: 'click', row: 2, col: 11 }])
     assert.equal(rest, 'é\x1b')
+  })
+})
+
+describe('tui alerts', () => {
+  it('reads focus reports without passing them on as keys', () => {
+    const focus: boolean[] = []
+    const rest: string[] = []
+    createInputFilter((d) => rest.push(d.toString()), () => {}, (f) => focus.push(f))('a\x1b[O\x1b[Ib')
+    assert.deepEqual([focus, rest.join('')], [[false, true], 'ab'])
+  })
+
+  it('alerts on mentions, DMs to me and paused agents only', () => {
+    const auth = channel('auth')
+    const from = { authorKind: 'agent', authorHandle: 'claude', authorActorId: 'claude-1', channelId: 'auth' } as const
+    const text = (over: Partial<Message>, ch = auth) => alertText(msg(1, { ...from, ...over }), ch, 'leo')
+    assert.equal(text({}), null)
+    assert.equal(text({ mentions: ['codex'] }), null)
+    assert.equal(text({ mentions: ['leo'] }), 'claude mentioned you in #auth')
+    assert.equal(text({ mentions: ['all'] }), 'claude mentioned you in #auth')
+    assert.match(text({ loopSuppressed: true })!, /paused in #auth/)
+    assert.equal(text({ mentions: ['all'], authorKind: 'human', authorHandle: 'leo', authorActorId: 'leo' }), null)
+    const dm = (ids: string[]) => channel('dm', { kind: 'dm', dmActorIds: ids })
+    assert.equal(text({}, dm(['claude-1', 'leo'])), 'claude sent you a direct message')
+    assert.equal(text({}, dm(['claude-1', 'codex-1'])), null)
   })
 })

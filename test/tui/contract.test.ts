@@ -122,6 +122,19 @@ describe('tui client ↔ daemon contract', () => {
     }
     assert.deepEqual((await client.disconnect({ threadId: first.message.id })).disconnectedActorIds, [])
 
+    tavola.store.joinActor({ actorId: 'codex-1', handle: 'codex', channel: 'ops', threadId: first.message.id, kind: 'agent', provider: 'codex' })
+    const codex = async () => (await client.snapshot()).actors.find((a) => a.id === 'codex-1')!
+    assert.equal((await codex()).threads.length, 1)
+    await client.removeAgent('codex-1', { threadId: first.message.id })
+    assert.deepEqual([(await codex()).threads.length, (await codex()).channels.some((c) => c.channelId === 'ops')], [0, true])
+    await client.removeAgent('codex-1', { channel: 'ops' })
+    assert.equal((await codex()).channels.some((c) => c.channelId === 'ops'), false)
+
+    const titled = await client.updateThread({ threadId: first.message.id, title: 'Plan', summary: 'a\nb' })
+    assert.deepEqual([titled.thread.title, titled.thread.summary], ['Plan', 'a\nb'])
+    const cleared = await client.updateThread({ threadId: first.message.id, title: '' })
+    assert.deepEqual([cleared.thread.title, cleared.thread.summary], ['', 'a\nb'])
+
     assert.equal((await client.deleteChannel('ops')).channelId, 'ops')
     assert.ok(!(await client.snapshot()).channels.some((c) => c.id === 'ops'))
     await assert.rejects(client.deleteChannel('general'), /cannot be deleted/)

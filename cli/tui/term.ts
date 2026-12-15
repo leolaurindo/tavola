@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { emitKeypressEvents, type Interface } from 'node:readline'
-import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.ts'
+import { createInputFilter, FOCUS_OFF, FOCUS_ON, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './input.ts'
 import { RESET } from './style.ts'
 import type { Line } from './text.ts'
 
@@ -16,8 +16,8 @@ export type Key = {
 export const toAnsi = (line: Line): string => line.map((s) => `${RESET}${s.style}${s.text}`).join('') + RESET
 
 // Alternate screen, bracketed paste, no autowrap (so the last cell never scrolls), clear.
-const ENTER = '\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[H\x1b[2J'
-const LEAVE = MOUSE_OFF + '\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l'
+const ENTER = FOCUS_ON + '\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[H\x1b[2J'
+const LEAVE = MOUSE_OFF + FOCUS_OFF + '\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l'
 
 /**
  * Full-screen terminal session: alternate screen, raw keypress input, bracketed paste and a
@@ -27,6 +27,7 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
   let prev: string[] = []
   let active = false
   let mouse = false
+  let focused = true
   let onRedraw: () => void = () => {}
 
   const enter = () => {
@@ -60,7 +61,12 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
       const keys = new EventEmitter()
       emitKeypressEvents(keys as unknown as NodeJS.ReadableStream, { escapeCodeTimeout: 50 } as unknown as Interface)
       keys.on('keypress', onKey)
-      input.on('data', createMouseFilter((data) => keys.emit('data', data), onMouse))
+      input.on(
+        'data',
+        createInputFilter((data) => keys.emit('data', data), onMouse, (on) => {
+          focused = on
+        }),
+      )
       output.on('resize', () => {
         prev = []
         output.write('\x1b[2J')
@@ -118,6 +124,14 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
         onRedraw()
       })
       process.kill(process.pid, 'SIGTSTP')
+    },
+
+    /** False while the terminal window is in the background (if the terminal reports it). */
+    get focused() {
+      return focused
+    },
+    bell: () => {
+      if (active) output.write('\x07')
     },
 
     get mouse() {

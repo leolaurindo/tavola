@@ -119,6 +119,14 @@ export const createClient = (baseUrl: string, identity: { handle: string }) => {
     disconnect: (input: { actorId: string } | { threadId: string } | { channel: string }) =>
       request<{ disconnectedActorIds: string[] }>('POST', '/actors/disconnect', input),
 
+    /** Disconnects one agent and drops its membership of the thread or channel. */
+    removeAgent: (actorId: string, from: { threadId: string } | { channel: string }) =>
+      request<{ disconnectedActorIds: string[] }>('POST', '/actors/disconnect', {
+        actorId,
+        ...from,
+        ...('threadId' in from ? { leaveThread: true } : { leaveChannel: true }),
+      }),
+
     updateThread: (input: { threadId: string; status?: ThreadStatus; title?: string; summary?: string }) =>
       request<{ thread: ThreadMeta; disconnectedActorIds: string[] }>('POST', '/threads/update', {
         ...input,

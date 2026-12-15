@@ -86,12 +86,34 @@ export const createAdmin = ({ client, store, ui, notify, confirm, openChannel, g
     notify(`Agent turns before pausing: ${turnsLabel(res.settings.maxAgentTurns)} (all channels without their own limit).`, S.ok)
   }
 
+  /** The one agent `handle` refers to, or null with a notice. */
+  const pickAgent = (handle: string): Actor | null => {
+    const hits = findAgents(store.actors.values(), handle, ui.channelId, ui.threadId)
+    if (hits.length === 1) return hits[0]!
+    notify(hits.length === 0 ? `No agent called ${handle}.` : `Several agents match ${handle}. Use an id: ${hits.map((a) => a.id).join(', ')}`)
+    return null
+  }
+
+  const remove = (handle: string | undefined) => {
+    if (!handle) return notify('Usage: /remove <handle>')
+    const { channelId, threadId } = ui
+    const channel = threadId ? null : current('remove')
+    if (!channelId || (!threadId && !channel)) return
+    const agent = pickAgent(handle)
+    if (!agent) return
+    const place = threadId ? 'this thread' : nameOf(channel!)
+    const member = threadId ? agent.threads.some((t) => t.threadId === threadId) : agent.channels.some((c) => c.channelId === channelId)
+    if (!member) return notify(`${agent.id} isn't a member of ${place}.`)
+    confirm(`Disconnect ${agent.id} and remove it from ${place}?`, async () => {
+      await client.removeAgent(agent.id, threadId ? { threadId } : { channel: channelId })
+      notify(`Removed ${agent.id} from ${place}.`, S.ok)
+    })
+  }
+
   const disconnect = async (handle: string | undefined) => {
     if (handle) {
-      const hits = findAgents(store.actors.values(), handle, ui.channelId, ui.threadId)
-      const [agent] = hits
-      if (!agent) return notify(`No agent called ${handle}.`)
-      if (hits.length > 1) return notify(`Several agents match ${handle}. Use an id: ${hits.map((a) => a.id).join(', ')}`)
+      const agent = pickAgent(handle)
+      if (!agent) return
       const { disconnectedActorIds } = await client.disconnect({ actorId: agent.id })
       return notify(
         disconnectedActorIds.length > 0 ? `Disconnected ${agent.id}.` : `${agent.id} wasn't connected.`,
@@ -182,6 +204,9 @@ export const createAdmin = ({ client, store, ui, notify, confirm, openChannel, g
         return true
       case 'disconnect':
         await disconnect(args[0])
+        return true
+      case 'remove':
+        remove(args[0])
         return true
       default:
         return false

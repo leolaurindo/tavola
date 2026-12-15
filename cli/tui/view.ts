@@ -88,8 +88,11 @@ const HELP: readonly string[] = [
   '**Commands**',
   '- `/c <channel>` switch · `/dm <handle> <message>` · `/resolve` · `/reopen` · `/export` · `/help` · `/quit`',
   '- `/new <name>` · `/rename <name>` · `/describe <text>` · `/archive` · `/unarchive <name>` · `/delete` the open channel',
+  '- `/title <text>` · `/summary <text>` of the open thread (no text: edit the current one · `--clear` removes it)',
   '- `/maxturns <n | unlimited | default>` agent turns before pausing (`--channel` for this channel only)',
   '- `/disconnect <handle>` one agent, or `/disconnect` everyone listening in this thread or channel',
+  '- `/remove <handle>` takes an agent out of the open thread or channel',
+  '- `/alerts` bell and notice on mentions, DMs and paused agents, on or off (on by default, remembered)',
   '',
   '**Mouse** (off by default; `/mouse` turns it on or off and is remembered)',
   '- Wheel scrolls · click a channel or message, again to open its thread · hold `Shift` to select text',
@@ -152,7 +155,7 @@ export const scopeMessages = (store: Store, ui: Ui): Message[] => {
 }
 
 /** First meaningful line of a body, flattened for one-line previews. */
-const snippet = (body: string): string =>
+export const snippet = (body: string): string =>
   body
     .split('\n')
     .map((l) => l.replace(/^\s*(```.*|#+\s|>\s?|[-*+]\s)/, '').trim())
