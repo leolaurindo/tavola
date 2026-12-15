@@ -5,7 +5,7 @@ import { exportFilename } from '../../shared/export.ts'
 import { normalizeHandle } from '../../shared/protocol.ts'
 import type { Message } from '../../shared/types.ts'
 import { createAdmin } from './admin.ts'
-import { alertText } from './alerts.ts'
+import { ALERT_MODES, alertText, parseAlertMode } from './alerts.ts'
 import { ApiError, createClient } from './client.ts'
 import { copyToClipboard } from './clipboard.ts'
 import { channelMarkdown, channelRef, codeBlocks, links, messagesMarkdown, quote, threadMarkdown } from './content.ts'
@@ -106,6 +106,8 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     switcher: null,
     search: null,
     confirm: null,
+    alerts: parseAlertMode(prefs.alerts) ?? 'static',
+    marked: new Set(),
     connected: false,
     help: false,
     notice: null,
@@ -122,7 +124,6 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   let ctrlX = false
   let loadingOlder = false
   let drawQueued = false
-  let alerts = prefs.alerts !== false
   let onConfirm: (() => Promise<void>) | null = null
 
   // ── Rendering ────────────────────────────────────────────────────────────────
@@ -157,7 +158,10 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   const syncUnread = async () => {
     await Promise.all(
       store.behind().filter((c) => c.id !== ui.channelId).map(async ({ id, after }) => {
-        store.addUnread((await client.messages({ channel: id, after, limit: 500 })).messages)
+        const { messages } = await client.messages({ channel: id, after, limit: 500 })
+        store.addUnread(messages)
+        const calls = messages.some((m) => alertText(m, store.channels.get(id), identity.handle))
+        if (calls && ui.alerts !== 'off' && id !== ui.channelId) ui.marked.add(id)
       }),
     )
     schedule()
@@ -199,6 +203,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     ui.search = null
     toComposer()
     store.markRead(channelId)
+    ui.marked.delete(channelId)
     saveRead()
     const focusNewest = () => {
       const newest = store.messages.get(channelId)?.at(-1)?.id
@@ -441,9 +446,14 @@ export const run = async (argv: readonly string[]): Promise<void> => {
         savePrefs(statePath, { mouse: term.mouse })
         return notify(term.mouse ? 'Mouse on. Hold Shift to select text.' : 'Mouse off.', S.ok)
       case 'alerts':
-        alerts = !alerts
-        savePrefs(statePath, { alerts })
-        return notify(alerts ? 'Alerts on: mentions, direct messages and paused agents.' : 'Alerts off.', S.ok)
+        if (arg) {
+          const mode = parseAlertMode(arg.toLowerCase())
+          if (!mode) return notify(`Usage: /alerts <${ALERT_MODES.join(' | ')}>`)
+          ui.alerts = mode
+          if (mode === 'off') ui.marked.clear()
+          savePrefs(statePath, { alerts: mode })
+        }
+        return notify(`Alerts: ${ui.alerts}${arg ? '' : ` (options: ${ALERT_MODES.join(', ')})`}`, S.ok)
       case 'export':
         return exportScope()
       case 'c':
@@ -677,6 +687,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     }
 
     ui.notice = null
+    if (ui.channelId) ui.marked.delete(ui.channelId) // you're here, so you've seen it
 
     // Global keys.
     const activeText = input ?? (ui.focus === 'composer' ? editor : null)
@@ -746,6 +757,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     const hit = frame?.hit(row, col)
     if (!hit) return
     ui.notice = null
+    if (ui.channelId) ui.marked.delete(ui.channelId) // you're here, so you've seen it
     if (hit.kind === 'pick') {
       if (ui.switcher) switcherPick(hit.index)
       return schedule()
@@ -775,15 +787,17 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   const stop = client.subscribe(
     (event) => {
       store.apply(event, ui.channelId)
-      if (event.type === 'message.posted' && alerts) {
+      if (event.type === 'message.posted' && ui.alerts !== 'off') {
         const m = event.message
         const viewing = m.channelId === ui.channelId && term.focused
         const text = viewing ? null : alertText(m, store.channels.get(m.channelId), identity.handle)
         if (text) {
-          term.bell()
+          ui.marked.add(m.channelId)
+          if (ui.alerts === 'bell') term.bell()
           notify(`${text}: ${snippet(m.body)}`, S.warn)
         }
       }
+      if (event.type === 'channel.deleted') ui.marked.delete(event.channelId)
       if (event.type === 'channel.deleted' && event.channelId === ui.channelId) goHome()
       if (!ui.channelId && event.type === 'channel.created') openChannel(event.channel.id)
       schedule()

@@ -1,3 +1,4 @@
+import type { AlertMode } from './alerts.ts'
 import { groupChannelThreads } from '../../shared/threads.ts'
 import type { Actor, Message } from '../../shared/types.ts'
 import type { Editor } from './editor.ts'
@@ -30,6 +31,9 @@ export type Ui = {
   search: { editor: Editor; typing: boolean } | null
   /** Pending y/n question (destructive commands). */
   confirm: string | null
+  alerts: AlertMode
+  /** Channels with an alert not seen yet. */
+  marked: Set<string>
   connected: boolean
   help: boolean
   notice: { text: string; style: string } | null
@@ -92,7 +96,7 @@ const HELP: readonly string[] = [
   '- `/maxturns <n | unlimited | default>` agent turns before pausing (`--channel` for this channel only)',
   '- `/disconnect <handle>` one agent, or `/disconnect` everyone listening in this thread or channel',
   '- `/remove <handle>` takes an agent out of the open thread or channel',
-  '- `/alerts` bell and notice on mentions, DMs and paused agents, on or off (on by default, remembered)',
+  '- `/alerts <static | flash | bell | off>` how mentions, DMs and paused agents call you (`@` on the channel until you open it)',
   '',
   '**Mouse** (off by default; `/mouse` turns it on or off and is remembered)',
   '- Wheel scrolls · click a channel or message, again to open its thread · hold `Shift` to select text',
@@ -299,6 +303,8 @@ const presence = (a: Actor): Line => {
   return [mark, { text: a.handle, style: '' }]
 }
 
+const alertStyle = (ui: Ui) => (ui.alerts === 'flash' ? S.alertFlash : S.alert)
+
 const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Row[] => {
   const out: Row[] = [{ line: [{ text: 'CHANNELS', style: S.section }] }]
   let dmHeader = false
@@ -308,19 +314,22 @@ const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Row[
       dmHeader = true
     }
     const n = store.unread.get(item.id) ?? 0
-    const badge = n > 0 ? ` ${n > 99 ? '99+' : n}` : ''
+    const count = n > 0 ? ` ${n > 99 ? '99+' : n}` : ''
+    const badge: Line = [
+      ...(ui.marked.has(item.id) ? [{ text: ' @', style: alertStyle(ui) }] : []),
+      { text: count, style: S.unread },
+    ]
+    const row = (...left: Line): Line => [...fit(left, width - lineWidth(badge)), ...badge]
     const num = i < 9 ? `${i + 1} ` : '  '
-    const label = fit([{ text: num, style: S.dim }, { text: item.label, style: '' }], width - strWidth(badge))
     if (ui.focus === 'sidebar' && i === ui.sideIndex) {
-      const line = fit([{ text: '› ', style: S.cursorItem }, { text: item.label, style: S.cursorItem }, { text: badge, style: S.unread }], width)
-      out.push({ line, channelId: item.id })
+      out.push({ line: row({ text: '› ', style: S.cursorItem }, { text: item.label, style: S.cursorItem }), channelId: item.id })
       return
     }
     out.push({
       channelId: item.id,
       line: item.id === ui.channelId
-        ? fit([{ text: num, style: S.activeItem }, { text: item.label, style: S.activeItem }, { text: badge, style: S.unread }], width)
-        : [...label, { text: badge, style: S.unread }],
+        ? row({ text: num, style: S.activeItem }, { text: item.label, style: S.activeItem })
+        : row({ text: num, style: S.dim }, { text: item.label, style: '' }),
     })
   })
   if (ui.channelId) {
@@ -434,7 +443,12 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
 
   // Header
   const left: Line = [{ text: ' Távola ', style: S.header }, { text: ` ${scopeLabel(store, ui)} `, style: S.activeItem }]
+  // Without the sidebar, the header says which channels are waiting.
+  const waiting = showSidebar ? [] : store.sidebar().filter((x) => ui.marked.has(x.id))
   const right: Line = [
+    ...(waiting.length > 0
+      ? [{ text: ` @ in ${waiting[0]!.label.replace(/^# /, '#').replace(/^@ /, '')}${waiting.length > 1 ? ` +${waiting.length - 1}` : ''} `, style: alertStyle(ui) }]
+      : []),
     ui.connected ? { text: ' ● live ', style: S.ok } : { text: ' ○ reconnecting… ', style: S.warn },
     { text: ` ${ui.me} `, style: S.dim },
   ]

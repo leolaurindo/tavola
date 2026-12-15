@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgents, parseTurns } from '../../cli/tui/admin.ts'
-import { alertText } from '../../cli/tui/alerts.ts'
+import { alertText, parseAlertMode } from '../../cli/tui/alerts.ts'
 import { createInputFilter, type MouseEvent } from '../../cli/tui/input.ts'
 import { loadPrefs, loadReadSeqs, savePrefs, saveReadSeqs } from '../../cli/tui/readstate.ts'
 import assert from 'node:assert/strict'
@@ -367,6 +367,10 @@ describe('tui alerts', () => {
     const rest: string[] = []
     createInputFilter((d) => rest.push(d.toString()), () => {}, (f) => focus.push(f))('a\x1b[O\x1b[Ib')
     assert.deepEqual([focus, rest.join('')], [[false, true], 'ab'])
+  })
+
+  it('parses modes and rejects anything else', () => {
+    assert.deepEqual(['static', 'flash', 'bell', 'off', 'loud', true, undefined].map(parseAlertMode), ['static', 'flash', 'bell', 'off', undefined, undefined, undefined])
   })
 
   it('alerts on mentions, DMs to me and paused agents only', () => {

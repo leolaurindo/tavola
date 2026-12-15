@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
  * the web UI keeps its own copy in the browser.
  */
 export type ReadSeqs = Record<string, number>
-export type Prefs = { alerts?: boolean; mouse?: boolean; sidebar?: boolean }
+export type Prefs = { alerts?: string; mouse?: boolean; sidebar?: boolean }
 type StateFile = { version: 1; prefs: Prefs; profiles: Record<string, ReadSeqs> }
 
 export const readStatePath = (): string => join(process.env.TAVOLA_DATA ?? join(homedir(), '.tavola'), 'tui.json')
