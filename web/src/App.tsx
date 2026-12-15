@@ -19,7 +19,7 @@ import {
   sendDesktopNotification,
   syncAndroidHandle,
 } from './desktop.ts'
-import { DownloadIcon } from './icons.tsx'
+import { BackIcon, DownloadIcon, MoreIcon } from './icons.tsx'
 import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
 import { renderMarkdown } from './markdown.ts'
@@ -107,6 +107,11 @@ export const App = () => {
   })
   const [showArchived, setShowArchived] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [threadActionsOpen, setThreadActionsOpen] = useState(false)
+  const [mobileSummaryExpanded, setMobileSummaryExpanded] = useState(false)
+  const [isCompactViewport, setIsCompactViewport] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 780px)').matches,
+  )
   const [rosterScope, setRosterScope] = useState<'channel' | 'all'>('channel')
   const [inspectedActorId, setInspectedActorId] = useState<string | null>(null)
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, number>>(() =>
@@ -130,6 +135,7 @@ export const App = () => {
   const t = getMessages(locale)
 
   const feedRef = useRef<HTMLDivElement | null>(null)
+  const threadActionsRef = useRef<HTMLDivElement | null>(null)
   const activeChannelRef = useRef(activeChannelId)
   activeChannelRef.current = activeChannelId
   const normalizedMe = normalizeHandle(myHandle) ?? serverInfo?.defaultHandle ?? 'human'
@@ -186,6 +192,35 @@ export const App = () => {
       // Storage unavailable in private contexts.
     }
   }, [alertsEnabled])
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 780px)')
+    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches)
+    setIsCompactViewport(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    setThreadActionsOpen(false)
+    setMobileSummaryExpanded(false)
+  }, [activeChannelId, activeThreadId])
+
+  useEffect(() => {
+    if (!threadActionsOpen) return
+    const onPointer = (e: MouseEvent) => {
+      if (!threadActionsRef.current?.contains(e.target as Node)) setThreadActionsOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThreadActionsOpen(false)
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [threadActionsOpen])
 
   useEffect(() => {
     const onVisible = () => {
@@ -597,6 +632,8 @@ export const App = () => {
   const openSummaryEditor = () => {
     setSummaryTitleDraft(activeThreadMeta?.title ?? '')
     setSummaryBodyDraft(activeThreadMeta?.summary ?? '')
+    setMobileSummaryExpanded(true)
+    setThreadActionsOpen(false)
     setEditingSummary(true)
   }
 
@@ -1207,10 +1244,23 @@ export const App = () => {
           <>
             <div className="thread-banner">
               <div className="thread-banner-left">
+                <button
+                  type="button"
+                  className="btn ghost thread-back-mobile"
+                  onClick={() => {
+                    setActiveThreadId(null)
+                    setEditingSummary(false)
+                  }}
+                  title={t.backToChannel}
+                  aria-label={t.backToChannel}
+                >
+                  <BackIcon />
+                </button>
                 <span className="thread-banner-title">
                   {activeThreadMeta?.title || (
                     <>
-                      {t.replyingInThread} <code>{activeThreadId}</code>
+                      <span className="thread-banner-prefix">{t.replyingInThread} </span>
+                      <code>{activeThreadId}</code>
                     </>
                   )}
                 </span>
@@ -1272,18 +1322,118 @@ export const App = () => {
                   {t.backToChannel}
                 </button>
               </div>
+              <div className="thread-banner-menu-wrap" ref={threadActionsRef}>
+                <button
+                  type="button"
+                  className={`btn ghost thread-banner-more-btn ${threadActionsOpen ? 'open' : ''}`}
+                  onClick={() => setThreadActionsOpen((v) => !v)}
+                  title={t.threadActions}
+                  aria-label={t.threadActions}
+                  aria-haspopup="menu"
+                  aria-expanded={threadActionsOpen}
+                >
+                  <MoreIcon />
+                </button>
+                {threadActionsOpen && (
+                  <div className="menu-popup" role="menu">
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setThreadActionsOpen(false)
+                        setConnectThreadId(activeThreadId)
+                        setShowConnect(true)
+                      }}
+                    >
+                      {t.connectToThread}
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setThreadActionsOpen(false)
+                        handleAskSummarize()
+                      }}
+                    >
+                      {t.askSummarize}
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      onClick={openSummaryEditor}
+                    >
+                      {activeThreadMeta?.summary || activeThreadMeta?.title ? t.editSummary : t.addSummary}
+                    </button>
+                    <CopyButton
+                      text={() => buildMarkdown(activeThreadId)}
+                      t={t}
+                      title={t.copyThreadTitle}
+                      variant="inline"
+                      buttonClass="menu-item"
+                      role="menuitem"
+                      onCopied={(text) => {
+                        handleCopied(text)
+                        setTimeout(() => setThreadActionsOpen(false), 600)
+                      }}
+                    >
+                      {t.copyThread}
+                    </CopyButton>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      disabled={exporting}
+                      onClick={() => {
+                        setThreadActionsOpen(false)
+                        void handleDownload(activeThreadId)
+                      }}
+                      title={t.exportThreadTitle}
+                    >
+                      <DownloadIcon />
+                      <span>{exporting ? t.exporting : t.exportThreadBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      role="menuitem"
+                      disabled={savingThread}
+                      onClick={() => {
+                        setThreadActionsOpen(false)
+                        void handleToggleThreadStatus()
+                      }}
+                    >
+                      {activeThreadMeta?.status === 'resolved' ? t.reopenThread : t.resolveThread}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="thread-summary-card">
+            <div
+              className={`thread-summary-card ${!activeThreadMeta?.summary && !editingSummary ? 'is-empty' : ''} ${!mobileSummaryExpanded && !editingSummary ? 'is-collapsed' : ''}`}
+            >
               <div className="thread-summary-card-head">
-                <span className="thread-summary-card-label">
-                  {t.threadSummaryHeader}
-                  {activeThreadMeta?.updatedBy && (
-                    <span className="thread-summary-by"> · {t.updatedBy(activeThreadMeta.updatedBy)}</span>
-                  )}
-                </span>
+                <button
+                  type="button"
+                  className="thread-summary-toggle"
+                  onClick={() => setMobileSummaryExpanded((v) => !v)}
+                  aria-expanded={mobileSummaryExpanded}
+                >
+                  <span className="thread-summary-chevron" aria-hidden="true">
+                    {mobileSummaryExpanded ? '▾' : '▸'}
+                  </span>
+                  <span className="thread-summary-card-label">
+                    {t.threadSummaryHeader}
+                    {activeThreadMeta?.updatedBy && (
+                      <span className="thread-summary-by"> · {t.updatedBy(activeThreadMeta.updatedBy)}</span>
+                    )}
+                  </span>
+                </button>
                 {!editingSummary && (
-                  <button type="button" className="btn ghost" onClick={openSummaryEditor}>
+                  <button type="button" className="btn ghost thread-summary-edit-btn" onClick={openSummaryEditor}>
                     {activeThreadMeta?.summary || activeThreadMeta?.title ? t.editSummary : t.addSummary}
                   </button>
                 )}
@@ -1688,7 +1838,13 @@ export const App = () => {
                 placeholder={
                   isDmChannelId(activeChannelId)
                     ? t.dmPlaceholder
-                    : t.channelPlaceholderComposer(activeChannelId)
+                    : activeThreadId
+                      ? isCompactViewport
+                        ? t.threadPlaceholderShort
+                        : t.threadPlaceholderComposer
+                      : isCompactViewport
+                        ? t.channelPlaceholderShort(activeChannelId)
+                        : t.channelPlaceholderComposer(activeChannelId)
                 }
               />
             </>

@@ -77,8 +77,14 @@ export const Composer = ({
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
+    if (!value) {
+      el.style.height = ''
+      if (backdropRef.current) backdropRef.current.scrollTop = 0
+      return
+    }
     el.style.height = 'auto'
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 160)
+    const minHeight = window.matchMedia('(max-width: 780px)').matches ? 38 : 44
+    const nextHeight = Math.min(Math.max(el.scrollHeight, minHeight), 160)
     el.style.height = `${nextHeight}px`
     if (backdropRef.current) {
       backdropRef.current.scrollTop = el.scrollTop

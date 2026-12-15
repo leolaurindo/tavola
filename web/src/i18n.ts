@@ -54,6 +54,9 @@ const EN = {
   dmPlaceholder: 'Direct message...',
   channelPlaceholderComposer: (channelId: string) =>
     `Message #${channelId}... (type @ to mention · Enter to send)`,
+  channelPlaceholderShort: (channelId: string) => `Message #${channelId}...`,
+  threadPlaceholderComposer: 'Reply in thread... (type @ to mention · Enter to send)',
+  threadPlaceholderShort: 'Reply in thread...',
   mentionSuggestionsAria: 'Mention suggestions',
   listening: 'Listening',
   droppedBadge: '⚠ dropped',
@@ -256,6 +259,9 @@ const PT_BR: Messages = {
   dmPlaceholder: 'Mensagem direta...',
   channelPlaceholderComposer: (channelId: string) =>
     `Mensagem em #${channelId}... (digite @ para mencionar · Enter envia)`,
+  channelPlaceholderShort: (channelId: string) => `Mensagem em #${channelId}...`,
+  threadPlaceholderComposer: 'Responder na thread... (digite @ para mencionar · Enter envia)',
+  threadPlaceholderShort: 'Responder na thread...',
   mentionSuggestionsAria: 'Sugestões de menção',
   listening: 'Escutando',
   droppedBadge: '⚠ caiu',

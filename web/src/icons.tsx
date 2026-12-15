@@ -42,3 +42,10 @@ export const MoreIcon = () => (
     <circle cx="19" cy="12" r="1" />
   </svg>
 )
+
+export const BackIcon = () => (
+  <svg {...iconProps}>
+    <path d="M19 12H5" />
+    <path d="m12 19-7-7 7-7" />
+  </svg>
+)
