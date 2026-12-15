@@ -102,32 +102,17 @@ type Ctx = { store: Store; me: string; width: number }
 
 const isMine = (m: Message, me: string) => m.authorKind === 'human' && (m.authorHandle === me || m.authorActorId === me)
 
-/** Who a message is addressed to: its resolved @mentions, else the other side of a DM. */
-const targets = (m: Message, { store, me }: Ctx): string[] => {
-  const name = (id: string) => (id === me ? 'you' : (store.actors.get(id)?.handle ?? id))
-  let ids = m.mentionedActorIds.filter((id) => id !== m.authorActorId)
-  if (ids.length === 0 && m.mentions.includes('all')) return ['everyone']
-  if (ids.length === 0) {
-    const dm = store.channels.get(m.channelId)
-    if (dm?.kind === 'dm') ids = dm.dmActorIds.filter((id) => id !== m.authorActorId)
-  }
-  return [...new Set(ids.map(name))]
-}
-
 /**
- * Header `leo (you) → claude, codex ··· 22:31` / `claude agent → codex ··· 22:35`.
- * Color is reserved for *you*; everyone else is bold, agents get a dim `agent` tag.
+ * Header `claude ··· 23:08` / `leo (you) ··· 23:08`, like the web UI: the author, the provider
+ * only when the name doesn't already say it, and the time. Mentions stay in the text.
  */
 const headerLine = (m: Message, ctx: Ctx, suffix: Line = []): Line => {
   const mine = isMine(m, ctx.me)
   const left: Line = [{ text: m.authorHandle, style: mine ? S.mention : S.bold }]
   if (mine) left.push({ text: ' (you)', style: S.mention })
-  else if (m.authorKind === 'agent') {
-    const tag = m.authorHandle.startsWith(m.authorProvider) ? 'agent' : `${m.authorProvider} agent`
-    left.push({ text: ` ${tag}`, style: S.dim })
+  else if (!m.authorHandle.startsWith(m.authorProvider) && m.authorProvider !== 'human') {
+    left.push({ text: ` · ${m.authorProvider}`, style: S.dim })
   }
-  const to = targets(m, ctx)
-  if (to.length > 0) left.push({ text: ' → ', style: S.dim }, { text: to.join(', '), style: S.bold })
   left.push(...suffix)
   if (m.loopSuppressed) left.push({ text: '  ⏸ agents paused', style: S.warn })
   const time = fmtTime(m.createdAt)
@@ -200,12 +185,10 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
       rows.push({ line: summary, msgId: group.root.id })
       const last = group.replies.at(-1)
       if (last) {
-        const to = targets(last, ctx)
         const preview: Line = [
           { text: `    ${fmtTime(last.createdAt)} `, style: S.dim },
           { text: isMine(last, ui.me) ? 'you' : last.authorHandle, style: isMine(last, ui.me) ? S.mention : S.bold },
         ]
-        if (to.length > 0) preview.push({ text: ` → ${to.join(', ')}`, style: S.dim })
         preview.push({ text: `: ${snippet(last.body)}`, style: '' })
         rows.push({ line: truncate(preview, width), msgId: group.root.id })
       }
