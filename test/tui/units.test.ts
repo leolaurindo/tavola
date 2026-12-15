@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { createEditor } from '../../cli/tui/editor.ts'
+import { renderMarkdown } from '../../cli/tui/markdown.ts'
+import { createSseParser } from '../../cli/tui/sse.ts'
+import { createStore, MAX_MESSAGES_PER_CHANNEL } from '../../cli/tui/store.ts'
+import { fit, lineWidth, strWidth, truncate, wrap } from '../../cli/tui/text.ts'
+import type { Channel, Message } from '../../shared/types.ts'
+
+const plain = (text: string) => [{ text, style: '' }]
+const texts = (lines: { text: string }[][]) => lines.map((l) => l.map((s) => s.text).join(''))
+
+describe('tui text', () => {
+  it('measures display width of ASCII, accents, CJK and emoji', () => {
+    assert.equal(strWidth('hello'), 5)
+    assert.equal(strWidth('ação'), 4)
+    assert.equal(strWidth('é'), 1) // combining accent
+    assert.equal(strWidth('日本'), 4)
+    assert.equal(strWidth('👍🏽'), 2)
+    assert.equal(strWidth('👨‍👩‍👧'), 2)
+    assert.equal(strWidth('❤️'), 2)
+  })
+
+  it('word-wraps on spaces and hard-breaks long words', () => {
+    assert.deepEqual(texts(wrap(plain('the quick brown fox'), 10)), ['the quick', 'brown fox'])
+    assert.deepEqual(texts(wrap(plain('abcdefghijkl'), 5)), ['abcde', 'fghij', 'kl'])
+    assert.deepEqual(texts(wrap(plain(''), 5)), [''])
+    for (const l of wrap(plain('日本語のテキストです'), 7)) assert.ok(lineWidth(l) <= 7)
+  })
+
+  it('truncates with an ellipsis and pads to exact width', () => {
+    assert.deepEqual(texts([truncate(plain('abcdefgh'), 5)]), ['abcd…'])
+    assert.equal(lineWidth(fit(plain('日本語'), 5)), 5)
+    assert.equal(lineWidth(fit(plain('ab'), 6)), 6)
+  })
+})
+
+describe('tui sse parser', () => {
+  it('parses frames split across chunks and skips comments', () => {
+    const p = createSseParser()
+    assert.deepEqual(p.push('event: ready\nda'), [])
+    assert.deepEqual(p.push('ta: {"a":1}\n\n: ping\n\nevent: x\r\ndata: 1\r\ndata: 2\r\n\r\n'), [
+      { event: 'ready', data: '{"a":1}' },
+      { event: 'x', data: '1\n2' },
+    ])
+  })
+})
+
+describe('tui editor', () => {
+  it('moves and deletes by grapheme', () => {
+    const e = createEditor()
+    e.insert('olá 👍🏽')
+    e.backspace()
+    assert.equal(e.text, 'olá ')
+    e.home()
+    e.right()
+    e.right()
+    e.del()
+    assert.equal(e.text, 'ol ')
+  })
+
+  it('kills words and completes @handles cyclically', () => {
+    const e = createEditor()
+    e.insert('hey there friend')
+    e.killWordBack()
+    assert.equal(e.text, 'hey there ')
+    e.clear()
+    e.insert('ping @cl')
+    assert.equal(e.complete(['claude', 'claude-2', 'codex']), true)
+    assert.equal(e.text, 'ping @claude ')
+    e.complete(['claude', 'claude-2', 'codex'])
+    assert.equal(e.text, 'ping @claude-2 ')
+    e.insert('x')
+    assert.equal(e.complete(['claude']), false)
+  })
+})
+
+describe('tui markdown', () => {
+  it('renders fences, bullets and inline styles to plain text', () => {
+    const out = texts(renderMarkdown('# Title\n- item `code` **bold** [docs](https://x.y)\n```\nlet a = 1\n```'))
+    assert.deepEqual(out, ['Title', '• item code bold docs (https://x.y)', '▏ let a = 1'])
+  })
+})
+
+const msg = (seq: number, over: Partial<Message> = {}): Message => ({
+  seq,
+  id: `m${seq}`,
+  channelId: 'general',
+  threadId: null,
+  authorActorId: 'claude-1',
+  authorHandle: 'claude',
+  authorKind: 'agent',
+  authorProvider: 'claude',
+  body: `message ${seq}`,
+  mentions: [],
+  mentionedActorIds: [],
+  notify: true,
+  loopSuppressed: false,
+  createdAt: 0,
+  ...over,
+})
+
+const channel = (id: string, over: Partial<Channel> = {}): Channel => ({
+  id,
+  name: id,
+  kind: 'channel',
+  description: '',
+  dmActorIds: [],
+  archived: false,
+  maxAgentTurns: null,
+  createdAt: 0,
+  lastSeq: 0,
+  messageCount: 0,
+  ...over,
+})
+
+describe('tui store', () => {
+  it('counts unread only for other channels and other authors, and dedupes messages', () => {
+    const s = createStore('leo')
+    s.loadSnapshot({ channels: [channel('general'), channel('auth')], threads: [], actors: [], latestSeq: 0, maxAgentTurns: 4 })
+    s.loadPage('general', [msg(1)], 200)
+    s.apply({ type: 'message.posted', message: msg(1) }, 'general')
+    s.apply({ type: 'message.posted', message: msg(2, { channelId: 'auth' }) }, 'general')
+    s.apply({ type: 'message.posted', message: msg(3, { channelId: 'auth', authorKind: 'human', authorHandle: 'leo', authorActorId: 'leo' }) }, 'general')
+    assert.equal(s.messages.get('general')!.length, 1)
+    assert.equal(s.unread.get('auth'), 1)
+    assert.equal(s.unread.get('general'), undefined)
+    assert.equal(s.latestSeq, 3)
+  })
+
+  it('caps live appends and flags older history', () => {
+    const s = createStore('leo')
+    s.loadPage('general', [msg(1)], 200)
+    assert.equal(s.hasOlder.get('general'), false)
+    for (let i = 2; i <= MAX_MESSAGES_PER_CHANNEL + 5; i += 1) s.apply({ type: 'message.posted', message: msg(i) }, 'general')
+    assert.equal(s.messages.get('general')!.length, MAX_MESSAGES_PER_CHANNEL)
+    assert.equal(s.hasOlder.get('general'), true)
+  })
+
+  it('lists channels alphabetically then DMs labelled by the other participant', () => {
+    const s = createStore('leo')
+    s.loadSnapshot({
+      channels: [channel('zeta'), channel('alpha'), channel('old', { archived: true }), channel('dm:claude-1:leo', { kind: 'dm', dmActorIds: ['claude-1', 'leo'] })],
+      threads: [],
+      actors: [],
+      latestSeq: 0,
+      maxAgentTurns: 4,
+    })
+    assert.deepEqual(s.sidebar().map((i) => i.label), ['# alpha', '# zeta', '@ claude-1'])
+  })
+})
