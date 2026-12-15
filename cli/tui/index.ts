@@ -9,6 +9,7 @@ import { ApiError, createClient } from './client.ts'
 import { copyToClipboard } from './clipboard.ts'
 import { channelMarkdown, channelRef, codeBlocks, links, messagesMarkdown, quote, threadMarkdown } from './content.ts'
 import { createEditor, type Editor } from './editor.ts'
+import type { MouseEvent } from './mouse.ts'
 import { loadReadSeqs, readStatePath, saveReadSeqs } from './readstate.ts'
 import { createStore } from './store.ts'
 import { S } from './style.ts'
@@ -17,8 +18,9 @@ import { type Frame, render, scopeMessages, switcherItems, type Ui } from './vie
 
 const PAGE = 200
 const HISTORY_MAX = 100
+const WHEEL_ROWS = 3
 
-const USAGE = `Usage: tavola tui [--handle <name>] [--channel <slug>] [--no-sidebar] [--url <http://127.0.0.1:4788>]
+const USAGE = `Usage: tavola tui [--handle <name>] [--channel <slug>] [--no-sidebar] [--mouse] [--url <http://127.0.0.1:4788>]
 
 Full-screen terminal client for the local Távola board. Posts as a human.
 Inside: /help (or ? on the message list) for keys, Ctrl+C / Ctrl+D to quit.
@@ -108,6 +110,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   }
   const editor = createEditor()
   const term = createTerminal()
+  term.setMouse(Boolean(flags.mouse))
   const history: string[] = []
   let hist: { index: number; draft: string } | null = null
   let lastSearch = ''
@@ -424,6 +427,9 @@ export const run = async (argv: readonly string[]): Promise<void> => {
       case 'sidebar':
         ui.sidebarHidden = !ui.sidebarHidden
         return
+      case 'mouse':
+        term.setMouse(!term.mouse)
+        return notify(term.mouse ? 'Mouse on. Hold Shift to select text.' : 'Mouse off.', S.ok)
       case 'export':
         return exportScope()
       case 'c':
@@ -478,20 +484,22 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   }
 
   // ── Keys, by focus ───────────────────────────────────────────────────────────
+  const switcherPick = (index: number) => {
+    const pick = switcherItems(store, ui.switcher!.editor.text)[index]
+    ui.switcher = null
+    if (!pick) return
+    openChannel(pick.channelId)
+    if (pick.threadId) openThread(pick.threadId, 'composer')
+  }
+
   const switcherKey = (s: string | undefined, key: Key) => {
     const sw = ui.switcher!
     const name = key.name
     if (name === 'escape' || (key.ctrl && name === 'k')) ui.switcher = null
     else if (name === 'up' || (key.ctrl && name === 'p')) sw.index = Math.max(0, sw.index - 1)
     else if (name === 'down' || (key.ctrl && name === 'n')) sw.index += 1
-    else if (name === 'return') {
-      const pick = switcherItems(store, sw.editor.text)[sw.index]
-      ui.switcher = null
-      if (pick) {
-        openChannel(pick.channelId)
-        if (pick.threadId) openThread(pick.threadId, 'composer')
-      }
-    } else if (editKey(sw.editor, s, key)) sw.index = 0
+    else if (name === 'return') switcherPick(sw.index)
+    else if (editKey(sw.editor, s, key)) sw.index = 0
   }
 
   const searchKey = (s: string | undefined, key: Key) => {
@@ -691,6 +699,42 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     schedule()
   }
 
+  const onMouse = ({ type, row, col }: MouseEvent) => {
+    if (!term.mouse || pasting || ui.confirm) return // a y/n question is only answered by key
+    if (type !== 'click') {
+      const up = type === 'wheel-up'
+      if (ui.switcher) ui.switcher.index = Math.max(0, ui.switcher.index + (up ? -1 : 1))
+      else if (ui.help) return
+      else if (ui.focus === 'list') listKey(undefined, { name: up ? 'up' : 'down' })
+      else {
+        ui.scroll = Math.max(0, ui.scroll + (up ? WHEEL_ROWS : -WHEEL_ROWS))
+        if (up && frame?.atTop) loadOlder()
+      }
+      return schedule()
+    }
+
+    const hit = frame?.hit(row, col)
+    if (!hit) return
+    ui.notice = null
+    if (hit.kind === 'pick') {
+      if (ui.switcher) switcherPick(hit.index)
+      return schedule()
+    }
+    ui.switcher = null
+    ui.search = null
+    ui.help = false
+    ui.menu = null
+    if (hit.kind === 'channel') openChannel(hit.id)
+    else if (hit.kind === 'thread') openThread(hit.id, 'composer')
+    else if (hit.kind === 'composer') toComposer()
+    else if (ui.focus === 'list' && ui.selected === hit.id && !ui.visual) listKey(undefined, { name: 'return' })
+    else {
+      ui.visual = null
+      toList(hit.id)
+    }
+    schedule()
+  }
+
   // ── Boot ─────────────────────────────────────────────────────────────────────
   // Initial channel: --channel, then #general, then the first sidebar entry.
   const items = store.sidebar()
@@ -724,7 +768,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     },
   )
 
-  term.start(onKey, draw)
+  term.start(onKey, onMouse, draw)
   process.on('exit', saveRead) // also covers signals and crashes, which exit through here
   if (initial) openChannel(initial.id)
   syncUnread().catch(fail)

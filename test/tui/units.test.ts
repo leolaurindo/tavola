@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgents, parseTurns } from '../../cli/tui/admin.ts'
+import { createMouseFilter, type MouseEvent } from '../../cli/tui/mouse.ts'
 import { loadReadSeqs, saveReadSeqs } from '../../cli/tui/readstate.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
@@ -317,5 +318,32 @@ describe('tui admin helpers', () => {
     assert.deepEqual(ids('claude-1', 'auth'), ['claude-1'])
     assert.deepEqual(ids('claude', 'other'), ['claude-1', 'claude-2'])
     assert.deepEqual(ids('leo', 'general'), [])
+  })
+})
+
+describe('tui mouse input', () => {
+  const run = (chunks: (string | Buffer)[]) => {
+    const events: MouseEvent[] = []
+    const rest: Buffer[] = []
+    const feed = createMouseFilter((d) => rest.push(d), (e) => events.push(e))
+    for (const c of chunks) feed(c)
+    return { events, rest: Buffer.concat(rest).toString('utf8') }
+  }
+
+  it('extracts clicks and wheel steps, leaving typed text and keys alone', () => {
+    const { events, rest } = run(['a\x1b[<0;10;5M\x1b[<0;10;5mé\x1b[<64;1;1M\x1b[<69;2;3M\x1b[A'])
+    assert.deepEqual(events, [
+      { type: 'click', row: 4, col: 9 },
+      { type: 'wheel-up', row: 0, col: 0 },
+      { type: 'wheel-down', row: 2, col: 1 },
+    ])
+    assert.equal(rest, 'aé\x1b[A')
+  })
+
+  it('handles reports and UTF-8 characters split across chunks, and a lone Escape', () => {
+    const e = Buffer.from('é')
+    const { events, rest } = run(['\x1b[<0;1', '2;3M', e.subarray(0, 1), e.subarray(1), '\x1b'])
+    assert.deepEqual(events, [{ type: 'click', row: 2, col: 11 }])
+    assert.equal(rest, 'é\x1b')
   })
 })

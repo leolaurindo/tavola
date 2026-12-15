@@ -36,7 +36,15 @@ export type Ui = {
   me: string
 }
 
-type Row = { line: Line; msgId?: string }
+type Row = { line: Line; msgId?: string; channelId?: string; pick?: number }
+
+/** What a click landed on. */
+export type Hit =
+  | { kind: 'channel'; id: string }
+  | { kind: 'message'; id: string }
+  | { kind: 'thread'; id: string }
+  | { kind: 'pick'; index: number }
+  | { kind: 'composer' }
 
 export type Frame = {
   lines: Line[]
@@ -47,6 +55,7 @@ export type Frame = {
   atTop: boolean
   /** Rows available to the message pane (for paging). */
   bodyHeight: number
+  hit: (row: number, col: number) => Hit | null
 }
 
 export type SwitchItem = { channelId: string; threadId: string | null; label: string; hint: string }
@@ -81,6 +90,9 @@ const HELP: readonly string[] = [
   '- `/new <name>` · `/rename <name>` · `/describe <text>` · `/archive` · `/unarchive <name>` · `/delete` the open channel',
   '- `/maxturns <n | unlimited | default>` agent turns before pausing (`--channel` for this channel only)',
   '- `/disconnect <handle>` one agent, or `/disconnect` everyone listening in this thread or channel',
+  '',
+  '**Mouse** (off by default; `/mouse` or `tavola tui --mouse` turns it on)',
+  '- Wheel scrolls · click a channel or message, again to open its thread · hold `Shift` to select text',
   '',
   'Press `Esc` or `?` to close.',
 ]
@@ -266,7 +278,7 @@ const switcherRows = (store: Store, ui: Ui, width: number, height: number): Row[
       ],
       width,
     )
-    rows.push({ line: active ? line.map((s) => ({ ...s, style: S.selected + s.style })) : line })
+    rows.push({ line: active ? line.map((s) => ({ ...s, style: S.selected + s.style })) : line, pick: start + i })
   })
   if (items.length === 0) rows.push({ line: [{ text: '  no matches', style: S.dim }] })
   return rows
@@ -284,12 +296,12 @@ const presence = (a: Actor): Line => {
   return [mark, { text: a.handle, style: '' }]
 }
 
-const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Line[] => {
-  const out: Line[] = [[{ text: 'CHANNELS', style: S.section }]]
+const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Row[] => {
+  const out: Row[] = [{ line: [{ text: 'CHANNELS', style: S.section }] }]
   let dmHeader = false
   store.sidebar().forEach((item, i) => {
     if (item.kind === 'dm' && !dmHeader) {
-      out.push([], [{ text: 'DIRECT', style: S.section }])
+      out.push({ line: [] }, { line: [{ text: 'DIRECT', style: S.section }] })
       dmHeader = true
     }
     const n = store.unread.get(item.id) ?? 0
@@ -297,20 +309,22 @@ const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Line
     const num = i < 9 ? `${i + 1} ` : '  '
     const label = fit([{ text: num, style: S.dim }, { text: item.label, style: '' }], width - strWidth(badge))
     if (ui.focus === 'sidebar' && i === ui.sideIndex) {
-      out.push(fit([{ text: '› ', style: S.cursorItem }, { text: item.label, style: S.cursorItem }, { text: badge, style: S.unread }], width))
+      const line = fit([{ text: '› ', style: S.cursorItem }, { text: item.label, style: S.cursorItem }, { text: badge, style: S.unread }], width)
+      out.push({ line, channelId: item.id })
       return
     }
-    out.push(
-      item.id === ui.channelId
+    out.push({
+      channelId: item.id,
+      line: item.id === ui.channelId
         ? fit([{ text: num, style: S.activeItem }, { text: item.label, style: S.activeItem }, { text: badge, style: S.unread }], width)
         : [...label, { text: badge, style: S.unread }],
-    )
+    })
   })
   if (ui.channelId) {
     const members = store.members(ui.channelId, ui.threadId)
     if (members.length > 0) {
-      out.push([], [{ text: ui.threadId ? 'IN THREAD' : 'MEMBERS', style: S.section }])
-      for (const a of members) out.push(presence(a))
+      out.push({ line: [] }, { line: [{ text: ui.threadId ? 'IN THREAD' : 'MEMBERS', style: S.section }] })
+      for (const a of members) out.push({ line: presence(a) })
     }
   }
   return out.slice(0, height)
@@ -482,7 +496,7 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
     const gutter = { text: sel ? '▌' : ' ', style: S.marker }
     const pane = fit(row?.line ?? [], mainW)
     const side: Line = showSidebar
-      ? [{ text: ' ', style: '' }, ...fit(sidebar[i] ?? [], sideW), { text: ' │', style: S.gutter }]
+      ? [{ text: ' ', style: '' }, ...fit(sidebar[i]?.line ?? [], sideW), { text: ' │', style: S.gutter }]
       : []
     const lr = leftRows[i]
     const open = lr?.msgId !== undefined && lr.msgId === ui.threadId
@@ -506,7 +520,26 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
     cursor = { row: inputRow, col: paneX + (split ? leftW + 3 : 0) + 1 + 2 + strWidth(ui.switcher.editor.text.slice(0, ui.switcher.editor.caret)) }
   }
 
+  const mainX = paneX + (split ? leftW + 3 : 0)
+  const hit = (row: number, col: number): Hit | null => {
+    if (row >= rows - comp.rows.length) return { kind: 'composer' }
+    const i = row - 1
+    if (i < 0 || i >= bodyH) return null
+    if (col < paneX) {
+      const id = sidebar[i]?.channelId
+      return id ? { kind: 'channel', id } : null
+    }
+    if (col < mainX) {
+      const id = leftRows[i]?.msgId
+      return id ? { kind: 'thread', id } : null
+    }
+    const r = i >= padTop ? visible[i - padTop] : undefined
+    if (r?.pick !== undefined) return { kind: 'pick', index: r.pick }
+    return r?.msgId ? { kind: 'message', id: r.msgId } : null
+  }
+
   return {
+    hit,
     lines: lines.map((l) => fit(l, cols)),
     cursor,
     selectable: overlay ? [] : selectable,

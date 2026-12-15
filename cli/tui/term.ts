@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { emitKeypressEvents, type Interface } from 'node:readline'
+import { createMouseFilter, MOUSE_OFF, MOUSE_ON, type MouseEvent } from './mouse.ts'
 import { RESET } from './style.ts'
 import type { Line } from './text.ts'
 
@@ -15,7 +17,7 @@ export const toAnsi = (line: Line): string => line.map((s) => `${RESET}${s.style
 
 // Alternate screen, bracketed paste, no autowrap (so the last cell never scrolls), clear.
 const ENTER = '\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[H\x1b[2J'
-const LEAVE = '\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l'
+const LEAVE = MOUSE_OFF + '\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l'
 
 /**
  * Full-screen terminal session: alternate screen, raw keypress input, bracketed paste and a
@@ -24,6 +26,7 @@ const LEAVE = '\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l'
 export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output: NodeJS.WriteStream = process.stdout) => {
   let prev: string[] = []
   let active = false
+  let mouse = false
   let onRedraw: () => void = () => {}
 
   const enter = () => {
@@ -31,7 +34,7 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
     prev = []
     if (input.isTTY) input.setRawMode(true)
     input.resume()
-    output.write(ENTER)
+    output.write(mouse ? ENTER + MOUSE_ON : ENTER)
   }
 
   const leave = () => {
@@ -50,11 +53,14 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
       return output.rows || 24
     },
 
-    start: (onKey: (str: string | undefined, key: Key) => void, redraw: () => void) => {
+    start: (onKey: (str: string | undefined, key: Key) => void, onMouse: (event: MouseEvent) => void, redraw: () => void) => {
       onRedraw = redraw
       // Short ESC timeout so a lone Escape reacts fast (readline's default is 500 ms).
-      emitKeypressEvents(input, { escapeCodeTimeout: 50 } as unknown as Interface)
-      input.on('keypress', onKey)
+      // It only needs an emitter of `data`, which lets mouse reports be taken out first.
+      const keys = new EventEmitter()
+      emitKeypressEvents(keys as unknown as NodeJS.ReadableStream, { escapeCodeTimeout: 50 } as unknown as Interface)
+      keys.on('keypress', onKey)
+      input.on('data', createMouseFilter((data) => keys.emit('data', data), onMouse))
       output.on('resize', () => {
         prev = []
         output.write('\x1b[2J')
@@ -112,6 +118,15 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
         onRedraw()
       })
       process.kill(process.pid, 'SIGTSTP')
+    },
+
+    get mouse() {
+      return mouse
+    },
+    /** While on, most terminals need Shift held to select text. */
+    setMouse: (on: boolean) => {
+      mouse = on
+      if (active) output.write(on ? MOUSE_ON : MOUSE_OFF)
     },
 
     restore: leave,
