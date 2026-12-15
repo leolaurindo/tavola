@@ -1,7 +1,7 @@
 import { groupChannelThreads } from '../../shared/threads.ts'
 import type { Actor, Message } from '../../shared/types.ts'
 import type { Editor } from './editor.ts'
-import { renderMarkdown } from './markdown.ts'
+import { inline, renderMarkdown } from './markdown.ts'
 import type { Store } from './store.ts'
 import { S } from './style.ts'
 import { fit, graphemes, graphemeWidth, type Line, lineWidth, strWidth, truncate, wrap } from './text.ts'
@@ -50,6 +50,8 @@ export type Frame = {
 export type SwitchItem = { channelId: string; threadId: string | null; label: string; hint: string }
 
 const SIDEBAR_MIN_COLS = 70
+/** Recent replies previewed under each conversation in the channel view. */
+const PREVIEW_REPLIES = 3
 /** Message-pane width needed to show a thread beside its channel. */
 const SPLIT_MIN_PANE = 100
 const COMPOSER_MAX_ROWS = 6
@@ -183,13 +185,13 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
       summary.push({ text: n === 0 ? 'no replies yet' : `${n} repl${n === 1 ? 'y' : 'ies'} · ${who}`, style: S.dim })
       if (meta?.status === 'resolved') summary.push({ text: ' · ✓ resolved', style: S.ok })
       rows.push({ line: summary, msgId: group.root.id })
-      const last = group.replies.at(-1)
-      if (last) {
+      // One line per recent reply, oldest of them first (reads top-down like the thread).
+      for (const r of group.replies.slice(-PREVIEW_REPLIES)) {
         const preview: Line = [
-          { text: `    ${fmtTime(last.createdAt)} `, style: S.dim },
-          { text: isMine(last, ui.me) ? 'you' : last.authorHandle, style: S.author },
+          { text: `    ${fmtTime(r.createdAt)} `, style: S.dim },
+          { text: isMine(r, ui.me) ? 'you' : r.authorHandle, style: S.author },
+          ...inline(`: ${snippet(r.body)}`, '', ui.me),
         ]
-        preview.push({ text: `: ${snippet(last.body)}`, style: '' })
         rows.push({ line: truncate(preview, width), msgId: group.root.id })
       }
     }
