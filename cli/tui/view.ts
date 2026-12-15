@@ -50,6 +50,8 @@ export type Frame = {
 export type SwitchItem = { channelId: string; threadId: string | null; label: string; hint: string }
 
 const SIDEBAR_MIN_COLS = 70
+/** Message-pane width needed to show a thread beside its channel. */
+const SPLIT_MIN_PANE = 100
 const COMPOSER_MAX_ROWS = 6
 
 const HELP: readonly string[] = [
@@ -145,6 +147,14 @@ export const scopeMessages = (store: Store, ui: Ui): Message[] => {
   return ui.threadId ? all.filter((m) => m.id === ui.threadId || m.threadId === ui.threadId) : all
 }
 
+/** First meaningful line of a body, flattened for one-line previews. */
+const snippet = (body: string): string =>
+  body
+    .split('\n')
+    .map((l) => l.replace(/^\s*(```.*|#+\s|>\s?|[-*+]\s)/, '').trim())
+    .find((l) => l.length > 0)
+    ?.replace(/\s+/g, ' ') ?? ''
+
 const rule = (width: number, label: string): Line => {
   const text = ` ${label} `
   return [{ text: '─'.repeat(Math.max(0, width - strWidth(text) - 2)) + text + '──', style: S.dim }]
@@ -183,12 +193,22 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
     if (group.replies.length > 0 || meta?.title) {
       const n = group.replies.length
       const who = [...new Set(group.replies.map((r) => (isMine(r, ui.me) ? 'you' : r.authorHandle)))].join(', ')
-      const last = group.replies.at(-1)
       const summary: Line = [{ text: '  ╰ ', style: S.dim }]
       if (meta?.title) summary.push({ text: `${meta.title} · `, style: S.bold })
-      summary.push({ text: n === 0 ? 'no replies' : `${n} repl${n === 1 ? 'y' : 'ies'} · ${who} · last ${fmtTime(last!.createdAt)}`, style: S.dim })
+      summary.push({ text: n === 0 ? 'no replies yet' : `${n} repl${n === 1 ? 'y' : 'ies'} · ${who}`, style: S.dim })
       if (meta?.status === 'resolved') summary.push({ text: ' · ✓ resolved', style: S.ok })
       rows.push({ line: summary, msgId: group.root.id })
+      const last = group.replies.at(-1)
+      if (last) {
+        const to = targets(last, ctx)
+        const preview: Line = [
+          { text: `    ${fmtTime(last.createdAt)} `, style: S.dim },
+          { text: isMine(last, ui.me) ? 'you' : last.authorHandle, style: isMine(last, ui.me) ? S.mention : S.bold },
+        ]
+        if (to.length > 0) preview.push({ text: ` → ${to.join(', ')}`, style: S.dim })
+        preview.push({ text: `: ${snippet(last.body)}`, style: '' })
+        rows.push({ line: truncate(preview, width), msgId: group.root.id })
+      }
     }
     rows.push(blank())
   }
@@ -414,23 +434,28 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
   const gap = { text: ' '.repeat(Math.max(0, cols - lineWidth(leftFit) - lineWidth(right))), style: '' }
   const header = fit([...leftFit, gap, ...right], cols)
 
-  // Message pane (bottom-anchored), help, or the switcher overlay.
+  // Wide terminals show an open thread beside the channel (Slack / Mattermost style).
+  const overlay = Boolean(ui.switcher || ui.help)
+  const split = Boolean(ui.threadId) && !overlay && paneW >= SPLIT_MIN_PANE
+  const leftW = split ? Math.floor(paneW * 0.42) : 0
+  const mainW = split ? paneW - leftW - 3 : paneW
+
+  // Main pane (bottom-anchored): the thread when split, else channel / thread / help / switcher.
   const all: Row[] = ui.switcher
-    ? switcherRows(store, ui, paneW, bodyH)
+    ? switcherRows(store, ui, mainW, bodyH)
     : ui.help
-      ? HELP.flatMap((l) => renderMarkdown(l).flatMap((x) => wrap(x, paneW))).map((line) => ({ line }))
-      : buildRows(store, ui, paneW)
+      ? HELP.flatMap((l) => renderMarkdown(l).flatMap((x) => wrap(x, mainW))).map((line) => ({ line }))
+      : buildRows(store, ui, mainW)
   const selectable = [...new Set(all.filter((r) => r.msgId).map((r) => r.msgId!))]
 
   let highlighted = new Set<string>()
-  if (ui.focus === 'list' && ui.selected && !ui.switcher && !ui.help) {
+  if (ui.focus === 'list' && ui.selected && !overlay) {
     if (ui.visual && selectable.includes(ui.visual)) {
       const [a, b] = [selectable.indexOf(ui.visual), selectable.indexOf(ui.selected)].sort((x, y) => x - y)
       highlighted = new Set(selectable.slice(a, b! + 1))
     } else highlighted = new Set([ui.selected])
   }
 
-  const overlay = Boolean(ui.switcher || ui.help)
   if (overlay) ui.scroll = 0
   else if (ui.focus === 'list' && ui.selected) {
     // Keep the list cursor on screen.
@@ -449,16 +474,31 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
   const padTop = overlay ? 0 : bodyH - visible.length
   const sidebar = showSidebar ? buildSidebar(store, ui, sideW, bodyH) : []
 
+  // Left pane in split mode: the channel's conversations, scrolled so the open one is visible.
+  let leftRows: (Row | undefined)[] = []
+  if (split) {
+    const channelRows = buildRows(store, { ...ui, threadId: null }, leftW)
+    const at = channelRows.findIndex((r) => r.msgId === ui.threadId)
+    const leftEnd = at === -1 ? channelRows.length : Math.min(channelRows.length, Math.max(bodyH, at + Math.ceil(bodyH / 2)))
+    const slice = channelRows.slice(Math.max(0, leftEnd - bodyH), leftEnd)
+    leftRows = [...Array<undefined>(bodyH - slice.length).fill(undefined), ...slice]
+  }
+
   const lines: Line[] = [header]
   for (let i = 0; i < bodyH; i += 1) {
     const row = i >= padTop ? visible[i - padTop] : undefined
     const sel = row?.msgId !== undefined && highlighted.has(row.msgId)
     const gutter = { text: sel ? '▌' : ' ', style: S.mention }
-    const pane = fit(row?.line ?? [], paneW)
+    const pane = fit(row?.line ?? [], mainW)
     const side: Line = showSidebar
       ? [{ text: ' ', style: '' }, ...fit(sidebar[i] ?? [], sideW), { text: ' │', style: S.gutter }]
       : []
-    lines.push([...side, gutter, ...(sel ? pane.map((s) => ({ ...s, style: S.selected + s.style })) : pane), { text: ' ', style: '' }])
+    const lr = leftRows[i]
+    const open = lr?.msgId !== undefined && lr.msgId === ui.threadId
+    const leftPart: Line = split
+      ? [{ text: open ? '›' : ' ', style: S.mention }, ...fit(lr?.line ?? [], leftW).map((s) => (open ? s : { ...s, style: S.dim + s.style })), { text: ' │', style: S.gutter }]
+      : []
+    lines.push([...side, ...leftPart, gutter, ...(sel ? pane.map((s) => ({ ...s, style: S.selected + s.style })) : pane), { text: ' ', style: '' }])
   }
 
   lines.push(fit(statusLine(ui, highlighted.size), cols))
@@ -472,7 +512,7 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
   let cursor: Frame['cursor'] = typing ? { row: rows - comp.rows.length + comp.caretRow, col: promptW + comp.caretCol } : null
   if (ui.switcher) {
     const inputRow = 1 + 1 // header + "Jump to"
-    cursor = { row: inputRow, col: paneX + 1 + 2 + strWidth(ui.switcher.editor.text.slice(0, ui.switcher.editor.caret)) }
+    cursor = { row: inputRow, col: paneX + (split ? leftW + 3 : 0) + 1 + 2 + strWidth(ui.switcher.editor.text.slice(0, ui.switcher.editor.caret)) }
   }
 
   return {
