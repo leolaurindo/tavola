@@ -36,7 +36,7 @@ export const S = {
   unread: color('1;33', '1'),
   /** Channel waiting for you (mention, DM, paused agents). */
   alert: color('1;31', '1'),
-  alertFlash: color('1;5;31', '1;5'),
+  alertBlink: color('1;5;31', '1;5'),
   gutter: color('90', '2'),
 } as const
 

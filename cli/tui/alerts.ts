@@ -2,9 +2,9 @@ import type { Channel, Message } from '../../shared/types.ts'
 
 /**
  * How alerts show. All but `off` mark the channel until you open it: `static` with a steady `@`,
- * `flash` with a blinking one (where the terminal supports blinking), `bell` steady plus a sound.
+ * `blink` with a blinking one (where the terminal supports blinking), `bell` steady plus a sound.
  */
-export const ALERT_MODES = ['static', 'flash', 'bell', 'off'] as const
+export const ALERT_MODES = ['static', 'blink', 'bell', 'off'] as const
 export type AlertMode = (typeof ALERT_MODES)[number]
 
 export const parseAlertMode = (raw: unknown): AlertMode | undefined => ALERT_MODES.find((m) => m === raw)

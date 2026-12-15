@@ -96,7 +96,7 @@ const HELP: readonly string[] = [
   '- `/maxturns <n | unlimited | default>` agent turns before pausing (`--channel` for this channel only)',
   '- `/disconnect <handle>` one agent, or `/disconnect` everyone listening in this thread or channel',
   '- `/remove <handle>` takes an agent out of the open thread or channel',
-  '- `/alerts <static | flash | bell | off>` how mentions, DMs and paused agents call you (`@` on the channel until you open it)',
+  '- `/alerts <static | blink | bell | off>` how mentions, DMs and paused agents call you (`@` on the channel until you open it)',
   '',
   '**Mouse** (off by default; `/mouse` turns it on or off and is remembered)',
   '- Wheel scrolls · click a channel or message, again to open its thread · hold `Shift` to select text',
@@ -303,7 +303,7 @@ const presence = (a: Actor): Line => {
   return [mark, { text: a.handle, style: '' }]
 }
 
-const alertStyle = (ui: Ui) => (ui.alerts === 'flash' ? S.alertFlash : S.alert)
+const alertStyle = (ui: Ui) => (ui.alerts === 'blink' ? S.alertBlink : S.alert)
 
 const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Row[] => {
   const out: Row[] = [{ line: [{ text: 'CHANNELS', style: S.section }] }]
