@@ -49,7 +49,6 @@ export type Frame = {
 
 export type SwitchItem = { channelId: string; threadId: string | null; label: string; hint: string }
 
-const REPLIES_PREVIEW = 2
 const SIDEBAR_MIN_COLS = 70
 const COMPOSER_MAX_ROWS = 6
 
@@ -97,25 +96,46 @@ const bodyLines = (m: Message, width: number): Line[] => {
   return lines
 }
 
+type Ctx = { store: Store; me: string; width: number }
+
+const isMine = (m: Message, me: string) => m.authorKind === 'human' && (m.authorHandle === me || m.authorActorId === me)
+
+/** Who a message is addressed to: its resolved @mentions, else the other side of a DM. */
+const targets = (m: Message, { store, me }: Ctx): string[] => {
+  const name = (id: string) => (id === me ? 'you' : (store.actors.get(id)?.handle ?? id))
+  let ids = m.mentionedActorIds.filter((id) => id !== m.authorActorId)
+  if (ids.length === 0 && m.mentions.includes('all')) return ['everyone']
+  if (ids.length === 0) {
+    const dm = store.channels.get(m.channelId)
+    if (dm?.kind === 'dm') ids = dm.dmActorIds.filter((id) => id !== m.authorActorId)
+  }
+  return [...new Set(ids.map(name))]
+}
+
 /**
- * One message: the author's name in their color without `@` (so it never looks like a mention),
- * a dim role and time, then the text indented underneath. Your own posts say "you". No bars —
- * the only vertical marker on screen is the selection.
+ * Header `leo (you) → claude, codex ··· 22:31` / `claude agent → codex ··· 22:35`.
+ * Color is reserved for *you*; everyone else is bold, agents get a dim `agent` tag.
  */
-const messageRows = (m: Message, width: number, indent: number, me: string, extra: Line = []): Row[] => {
-  const pad = { text: ' '.repeat(indent), style: '' }
-  const body = { text: '  ', style: '' }
-  const mine = m.authorKind === 'human' && (m.authorHandle === me || m.authorActorId === me)
-  const role = m.authorKind === 'human' ? 'human' : m.authorProvider === m.authorHandle ? 'agent' : `${m.authorProvider} agent`
-  const header: Line = [
-    pad,
-    { text: mine ? 'you' : m.authorHandle, style: providerStyle(m.authorProvider) },
-    { text: `  ${mine ? '' : `${role} · `}${fmtTime(m.createdAt)}`, style: S.dim },
-    ...extra,
-  ]
-  if (m.loopSuppressed) header.push({ text: '  ⏸ agents paused (anti-loop)', style: S.warn })
-  const rows: Row[] = [{ line: header, msgId: m.id }]
-  for (const l of bodyLines(m, Math.max(10, width - indent - 2))) rows.push({ line: [pad, body, ...l], msgId: m.id })
+const headerLine = (m: Message, ctx: Ctx, suffix: Line = []): Line => {
+  const mine = isMine(m, ctx.me)
+  const left: Line = [{ text: m.authorHandle, style: mine ? S.mention : S.bold }]
+  if (mine) left.push({ text: ' (you)', style: S.mention })
+  else if (m.authorKind === 'agent') {
+    const tag = m.authorHandle.startsWith(m.authorProvider) ? 'agent' : `${m.authorProvider} agent`
+    left.push({ text: ` ${tag}`, style: S.dim })
+  }
+  const to = targets(m, ctx)
+  if (to.length > 0) left.push({ text: ' → ', style: S.dim }, { text: to.join(', '), style: S.bold })
+  left.push(...suffix)
+  if (m.loopSuppressed) left.push({ text: '  ⏸ agents paused', style: S.warn })
+  const time = fmtTime(m.createdAt)
+  const room = ctx.width - strWidth(time) - 2
+  return [...fit(truncate(left, room), room), { text: `  ${time}`, style: S.dim }]
+}
+
+const messageRows = (m: Message, ctx: Ctx, suffix?: Line): Row[] => {
+  const rows: Row[] = [{ line: headerLine(m, ctx, suffix), msgId: m.id }]
+  for (const l of bodyLines(m, Math.max(10, ctx.width - 2))) rows.push({ line: [{ text: '  ', style: '' }, ...l], msgId: m.id })
   return rows
 }
 
@@ -125,44 +145,51 @@ export const scopeMessages = (store: Store, ui: Ui): Message[] => {
   return ui.threadId ? all.filter((m) => m.id === ui.threadId || m.threadId === ui.threadId) : all
 }
 
+const rule = (width: number, label: string): Line => {
+  const text = ` ${label} `
+  return [{ text: '─'.repeat(Math.max(0, width - strWidth(text) - 2)) + text + '──', style: S.dim }]
+}
+
+/**
+ * Channel view = a list of conversations (top-level messages + a one-line reply summary);
+ * thread view = one conversation (the starter pinned on top, then every reply in order).
+ */
 const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
   if (!ui.channelId) return [{ line: [{ text: 'No channels yet — waiting for the board…', style: S.dim }] }]
   const all = store.messages.get(ui.channelId) ?? []
+  const ctx: Ctx = { store, me: ui.me, width }
   const rows: Row[] = []
   const blank = (): Row => ({ line: [] })
 
-  if (store.hasOlder.get(ui.channelId) && !ui.threadId) {
-    rows.push({ line: [{ text: '  ↑ older messages (keep going up to load)', style: S.dim }] })
-  }
-
   if (ui.threadId) {
     const meta = store.threads.get(ui.threadId)
+    const [root, ...replies] = scopeMessages(store, ui)
+    if (!root || root.id !== ui.threadId) return [{ line: [{ text: 'Loading thread…', style: S.dim }] }]
+    if (meta?.title) rows.push({ line: [{ text: meta.title, style: S.bold }, ...(meta.status === 'resolved' ? [{ text: '  ✓ resolved', style: S.ok }] : [])] }, blank())
     if (meta?.summary) {
-      rows.push({ line: [{ text: 'Summary', style: S.section }] })
-      for (const l of renderMarkdown(meta.summary)) for (const w of wrap(l, width)) rows.push({ line: w })
+      for (const l of renderMarkdown(meta.summary)) for (const w of wrap([{ text: 'summary  ', style: S.dim }, ...l], width)) rows.push({ line: w })
       rows.push(blank())
     }
-    for (const m of scopeMessages(store, ui)) rows.push(...messageRows(m, width, m.id === ui.threadId ? 0 : 2, ui.me), blank())
-    if (!all.some((x) => x.id === ui.threadId)) rows.push({ line: [{ text: 'Loading thread…', style: S.dim }] })
+    rows.push(...messageRows(root, ctx))
+    rows.push(blank(), { line: rule(width, replies.length === 0 ? 'no replies yet' : `${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}`) }, blank())
+    for (const m of replies) rows.push(...messageRows(m, ctx), blank())
     return rows
   }
 
+  if (store.hasOlder.get(ui.channelId)) rows.push({ line: [{ text: '↑ older messages (keep going up to load)', style: S.dim }] }, blank())
   for (const group of groupChannelThreads(all)) {
     const meta = store.threads.get(group.root.id)
-    const extra: Line = []
-    if (group.replies.length > 0 || meta) {
-      extra.push({ text: `  ◆ ${meta?.title || 'thread'}`, style: S.bold })
-      if (meta?.status === 'resolved') extra.push({ text: ' ✓ resolved', style: S.ok })
+    rows.push(...messageRows(group.root, ctx))
+    if (group.replies.length > 0 || meta?.title) {
+      const n = group.replies.length
+      const who = [...new Set(group.replies.map((r) => (isMine(r, ui.me) ? 'you' : r.authorHandle)))].join(', ')
+      const last = group.replies.at(-1)
+      const summary: Line = [{ text: '  ╰ ', style: S.dim }]
+      if (meta?.title) summary.push({ text: `${meta.title} · `, style: S.bold })
+      summary.push({ text: n === 0 ? 'no replies' : `${n} repl${n === 1 ? 'y' : 'ies'} · ${who} · last ${fmtTime(last!.createdAt)}`, style: S.dim })
+      if (meta?.status === 'resolved') summary.push({ text: ' · ✓ resolved', style: S.ok })
+      rows.push({ line: summary, msgId: group.root.id })
     }
-    rows.push(...messageRows(group.root, width, 0, ui.me, extra))
-    const hidden = group.replies.length - REPLIES_PREVIEW
-    if (hidden > 0) {
-      rows.push({
-        line: [{ text: `    ↳ ${hidden} earlier repl${hidden === 1 ? 'y' : 'ies'} — Enter to open the thread`, style: S.dim }],
-        msgId: group.root.id,
-      })
-    }
-    for (const r of group.replies.slice(-REPLIES_PREVIEW)) rows.push(...messageRows(r, width, 4, ui.me))
     rows.push(blank())
   }
   if (all.length === 0) rows.push({ line: [{ text: 'No messages yet. Say hi!', style: S.dim }] })
