@@ -3,7 +3,7 @@ import type { Actor, Message } from '../../shared/types.ts'
 import type { Editor } from './editor.ts'
 import { renderMarkdown } from './markdown.ts'
 import type { Store } from './store.ts'
-import { providerBar, providerStyle, S } from './style.ts'
+import { providerStyle, S } from './style.ts'
 import { fit, graphemes, graphemeWidth, type Line, lineWidth, strWidth, truncate, wrap } from './text.ts'
 
 /** Where keys go: typing in the composer, shortcuts on the message list, or the sidebar. */
@@ -98,24 +98,24 @@ const bodyLines = (m: Message, width: number): Line[] => {
 }
 
 /**
- * One message: a colored `▎` bar in the author's color down the whole block, the author's name
- * without `@` (so it never looks like a mention), their role, and the time. Your own posts say "you".
+ * One message: the author's name in their color without `@` (so it never looks like a mention),
+ * a dim role and time, then the text indented underneath. Your own posts say "you". No bars —
+ * the only vertical marker on screen is the selection.
  */
 const messageRows = (m: Message, width: number, indent: number, me: string, extra: Line = []): Row[] => {
   const pad = { text: ' '.repeat(indent), style: '' }
-  const bar = { text: '▎ ', style: providerBar(m.authorProvider) }
+  const body = { text: '  ', style: '' }
   const mine = m.authorKind === 'human' && (m.authorHandle === me || m.authorActorId === me)
   const role = m.authorKind === 'human' ? 'human' : m.authorProvider === m.authorHandle ? 'agent' : `${m.authorProvider} agent`
   const header: Line = [
     pad,
-    bar,
     { text: mine ? 'you' : m.authorHandle, style: providerStyle(m.authorProvider) },
     { text: `  ${mine ? '' : `${role} · `}${fmtTime(m.createdAt)}`, style: S.dim },
     ...extra,
   ]
   if (m.loopSuppressed) header.push({ text: '  ⏸ agents paused (anti-loop)', style: S.warn })
   const rows: Row[] = [{ line: header, msgId: m.id }]
-  for (const l of bodyLines(m, Math.max(10, width - indent - 2))) rows.push({ line: [pad, bar, ...l], msgId: m.id })
+  for (const l of bodyLines(m, Math.max(10, width - indent - 2))) rows.push({ line: [pad, body, ...l], msgId: m.id })
   return rows
 }
 
@@ -158,11 +158,11 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
     const hidden = group.replies.length - REPLIES_PREVIEW
     if (hidden > 0) {
       rows.push({
-        line: [{ text: `  ↳ ${hidden} earlier repl${hidden === 1 ? 'y' : 'ies'} — Enter to open the thread`, style: S.dim }],
+        line: [{ text: `    ↳ ${hidden} earlier repl${hidden === 1 ? 'y' : 'ies'} — Enter to open the thread`, style: S.dim }],
         msgId: group.root.id,
       })
     }
-    for (const r of group.replies.slice(-REPLIES_PREVIEW)) rows.push(...messageRows(r, width, 2, ui.me))
+    for (const r of group.replies.slice(-REPLIES_PREVIEW)) rows.push(...messageRows(r, width, 4, ui.me))
     rows.push(blank())
   }
   if (all.length === 0) rows.push({ line: [{ text: 'No messages yet. Say hi!', style: S.dim }] })

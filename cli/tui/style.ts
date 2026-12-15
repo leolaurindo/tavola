@@ -54,5 +54,3 @@ const PROVIDER_COLOR: Record<Provider, string> = {
 
 /** Bold author color (names). */
 export const providerStyle = (provider: Provider): string => color(`1;${PROVIDER_COLOR[provider] ?? '37'}`, '1')
-/** Plain author color (the message bar). */
-export const providerBar = (provider: Provider): string => color(PROVIDER_COLOR[provider] ?? '37')
