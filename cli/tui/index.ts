@@ -4,10 +4,12 @@ import { join, relative } from 'node:path'
 import { exportFilename } from '../../shared/export.ts'
 import { normalizeHandle } from '../../shared/protocol.ts'
 import type { Message } from '../../shared/types.ts'
+import { createAdmin } from './admin.ts'
 import { ApiError, createClient } from './client.ts'
 import { copyToClipboard } from './clipboard.ts'
 import { channelMarkdown, channelRef, codeBlocks, links, messagesMarkdown, quote, threadMarkdown } from './content.ts'
 import { createEditor, type Editor } from './editor.ts'
+import { loadReadSeqs, readStatePath, saveReadSeqs } from './readstate.ts'
 import { createStore } from './store.ts'
 import { S } from './style.ts'
 import { createTerminal, type Key } from './term.ts'
@@ -81,6 +83,11 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   const store = createStore(identity.handle)
   store.loadSnapshot(await client.snapshot())
 
+  const statePath = readStatePath()
+  const profile = `${baseUrl.replace(/\/$/, '')}|${identity.handle}`
+  store.restoreRead(loadReadSeqs(statePath, profile, store.latestSeq))
+  const saveRead = () => saveReadSeqs(statePath, profile, store.read, store.latestSeq)
+
   const ui: Ui = {
     channelId: null,
     threadId: null,
@@ -93,6 +100,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     menu: null,
     switcher: null,
     search: null,
+    confirm: null,
     connected: false,
     help: false,
     notice: null,
@@ -108,6 +116,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   let ctrlX = false
   let loadingOlder = false
   let drawQueued = false
+  let onConfirm: (() => Promise<void>) | null = null
 
   // ── Rendering ────────────────────────────────────────────────────────────────
   const draw = () => {
@@ -134,6 +143,16 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   const loadChannel = async (channelId: string) => {
     const page = await client.messages({ channel: channelId, limit: PAGE })
     store.loadPage(channelId, page.messages, PAGE)
+    schedule()
+  }
+
+  /** Counts messages that arrived while the TUI was closed or disconnected. */
+  const syncUnread = async () => {
+    await Promise.all(
+      store.behind().filter((c) => c.id !== ui.channelId).map(async ({ id, after }) => {
+        store.addUnread((await client.messages({ channel: id, after, limit: 500 })).messages)
+      }),
+    )
     schedule()
   }
 
@@ -168,6 +187,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     ui.search = null
     toComposer()
     store.markRead(channelId)
+    saveRead()
     const focusNewest = () => {
       const newest = store.messages.get(channelId)?.at(-1)?.id
       if (focus !== 'list' || !newest || ui.channelId !== channelId) return
@@ -216,6 +236,14 @@ export const run = async (argv: readonly string[]): Promise<void> => {
       if (!onlyUnread || (store.unread.get(item.id) ?? 0) > 0) return openChannel(item.id)
     }
     if (onlyUnread) notify('No unread channels.', S.dim)
+  }
+
+  /** Falls back to #general (or the first channel) when the open one is deleted or archived. */
+  const goHome = () => {
+    const items = store.sidebar()
+    const home = items.find((x) => x.id === 'general') ?? items[0]
+    if (home) openChannel(home.id)
+    else ui.channelId = null
   }
 
   const loadOlder = () => {
@@ -374,6 +402,13 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     process.exit(0)
   }
 
+  const confirm = (question: string, run: () => Promise<void>) => {
+    ui.confirm = question
+    onConfirm = run
+    schedule()
+  }
+  const admin = createAdmin({ client, store, ui, notify, confirm, openChannel, goHome })
+
   const runCommand = async (line: string) => {
     const [cmd = '', ...rest] = line.slice(1).split(/\s+/)
     const arg = rest.join(' ')
@@ -414,6 +449,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
         return notify(cmd === 'resolve' ? 'Thread resolved.' : 'Thread reopened.', S.ok)
       }
       default:
+        if (await admin(cmd.toLowerCase(), rest)) return
         return notify(`Unknown command /${cmd} — try /help.`)
     }
   }
@@ -596,6 +632,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     }
     const input = ui.switcher?.editor ?? (ui.search?.typing ? ui.search.editor : null)
     if (pasting) {
+      ui.confirm = null // pasted text must never answer a y/n question
       if (!input && ui.focus !== 'composer') toComposer()
       ;(input ?? editor).insert(name === 'return' || name === 'enter' ? '\n' : (s ?? ''))
       return schedule()
@@ -607,6 +644,14 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     const activeText = input ?? (ui.focus === 'composer' ? editor : null)
     if (key.ctrl && name === 'c') return quit()
     if (key.ctrl && name === 'd' && !activeText?.text) return quit()
+    if (ui.confirm) {
+      const run = onConfirm
+      ui.confirm = null
+      onConfirm = null
+      if ((s === 'y' || s === 'Y') && !key.ctrl && !key.meta) void run?.().catch(fail)
+      else notify('Cancelled.', S.dim)
+      return schedule()
+    }
     if (key.ctrl && name === 'z') return term.suspend()
     if (key.ctrl && name === 'l') {
       term.invalidate()
@@ -656,7 +701,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   const stop = client.subscribe(
     (event) => {
       store.apply(event, ui.channelId)
-      if (event.type === 'channel.deleted' && event.channelId === ui.channelId) cycleChannel(1)
+      if (event.type === 'channel.deleted' && event.channelId === ui.channelId) goHome()
       if (!ui.channelId && event.type === 'channel.created') openChannel(event.channel.id)
       schedule()
     },
@@ -668,7 +713,9 @@ export const run = async (argv: readonly string[]): Promise<void> => {
           .snapshot()
           .then((snap) => {
             store.loadSnapshot(snap)
-            if (ui.channelId) return loadChannel(ui.channelId)
+            if (ui.channelId && !store.channels.has(ui.channelId)) goHome()
+            else if (ui.channelId) store.markRead(ui.channelId)
+            return Promise.all([ui.channelId ? loadChannel(ui.channelId) : null, syncUnread()])
           })
           .catch(fail)
       }
@@ -678,7 +725,9 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   )
 
   term.start(onKey, draw)
+  process.on('exit', saveRead) // also covers signals and crashes, which exit through here
   if (initial) openChannel(initial.id)
+  syncUnread().catch(fail)
   draw()
 
   await new Promise<never>(() => {

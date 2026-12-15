@@ -28,6 +28,8 @@ export type Ui = {
   switcher: { editor: Editor; index: number } | null
   /** `/` search: `typing` while the query is being entered. */
   search: { editor: Editor; typing: boolean } | null
+  /** Pending y/n question (destructive commands). */
+  confirm: string | null
   connected: boolean
   help: boolean
   notice: { text: string; style: string } | null
@@ -76,6 +78,9 @@ const HELP: readonly string[] = [
   '',
   '**Commands**',
   '- `/c <channel>` switch · `/dm <handle> <message>` · `/resolve` · `/reopen` · `/export` · `/help` · `/quit`',
+  '- `/new <name>` · `/rename <name>` · `/describe <text>` · `/archive` · `/unarchive <name>` · `/delete` the open channel',
+  '- `/maxturns <n | unlimited | default>` agent turns before pausing (`--channel` for this channel only)',
+  '- `/disconnect <handle>` one agent, or `/disconnect` everyone listening in this thread or channel',
   '',
   'Press `Esc` or `?` to close.',
 ]
@@ -370,6 +375,7 @@ const scopeLabel = (store: Store, ui: Ui): string => {
 const statusLine = (ui: Ui, rangeSize: number): Line => {
   const badge = (text: string): Line[number] => ({ text: ` ${text} `, style: S.badge })
   const hint = (text: string): Line[number] => ({ text: ` ${text}`, style: S.dim })
+  if (ui.confirm) return [badge('y/n'), { text: ` ${ui.confirm}`, style: S.warn }]
   if (ui.notice) return [{ text: ` ${ui.notice.text}`, style: ui.notice.style }]
   if (ui.switcher) return [badge('JUMP'), hint('type to filter · ↑↓ choose · Enter open · Esc close')]
   if (ui.search?.typing) return [badge('SEARCH'), hint('Enter find · Esc cancel')]
@@ -493,7 +499,7 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
     lines.push(fit([lead, { text, style: ui.focus === 'composer' || searching ? '' : S.dim }], cols))
   })
 
-  const typing = searching || (ui.focus === 'composer' && !ui.switcher && !ui.help)
+  const typing = !ui.confirm && (searching || (ui.focus === 'composer' && !ui.switcher && !ui.help))
   let cursor: Frame['cursor'] = typing ? { row: rows - comp.rows.length + comp.caretRow, col: promptW + comp.caretCol } : null
   if (ui.switcher) {
     const inputRow = 1 + 1 // header + "Jump to"

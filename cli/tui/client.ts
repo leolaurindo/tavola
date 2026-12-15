@@ -1,5 +1,5 @@
 import { type ClientRequest, type IncomingMessage, type RequestOptions, request as httpRequest } from 'node:http'
-import type { BoardEvent, BoardSnapshot, Channel, Message, ThreadMeta, ThreadStatus } from '../../shared/types.ts'
+import type { BoardEvent, BoardSettings, BoardSnapshot, Channel, Message, ThreadMeta, ThreadStatus } from '../../shared/types.ts'
 import { createSseParser } from './sse.ts'
 
 /** Server heartbeats every 25 s; silence longer than this means the connection is dead. */
@@ -74,12 +74,13 @@ export const createClient = (baseUrl: string, identity: { handle: string }) => {
 
     snapshot: () => request<BoardSnapshot>('GET', '/snapshot'),
 
-    /** Latest `limit` messages (ascending), optionally only those older than `before`. */
-    messages: (q: { channel?: string; thread?: string; before?: number; limit?: number }) => {
+    /** Latest `limit` messages (ascending), optionally older than `before`; with `after`, the first ones past it. */
+    messages: (q: { channel?: string; thread?: string; before?: number; after?: number; limit?: number }) => {
       const qs = new URLSearchParams()
       if (q.channel) qs.set('channel', q.channel)
       if (q.thread) qs.set('thread', q.thread)
       if (q.before !== undefined) qs.set('before', String(q.before))
+      if (q.after !== undefined) qs.set('after', String(q.after))
       qs.set('limit', String(q.limit ?? 200))
       return request<{ messages: Message[]; latestSeq: number }>('GET', `/messages?${qs}`)
     },
@@ -93,6 +94,30 @@ export const createClient = (baseUrl: string, identity: { handle: string }) => {
         provider: 'human',
         harness: 'tui',
       }),
+
+    createChannel: (name: string, description = '') =>
+      request<{ channel: Channel; created: boolean }>('POST', '/channels', { name, description }),
+
+    /** `maxAgentTurns`: 0 = unlimited, null = inherit the global limit. */
+    updateChannel: (input: {
+      id: string
+      name?: string
+      description?: string
+      archived?: boolean
+      maxAgentTurns?: number | null
+    }) => request<{ channel: Channel }>('POST', '/channels/update', input),
+
+    deleteChannel: (id: string) => request<{ channelId: string }>('POST', '/channels/delete', { id }),
+
+    settings: () => request<{ settings: BoardSettings }>('GET', '/settings'),
+
+    /** `maxAgentTurns`: 0 = unlimited, null = back to the default. */
+    updateSettings: (input: { maxAgentTurns: number | null }) =>
+      request<{ settings: BoardSettings }>('PATCH', '/settings', input),
+
+    /** Ends agents' watch connections: one agent, or everyone in a thread or channel. */
+    disconnect: (input: { actorId: string } | { threadId: string } | { channel: string }) =>
+      request<{ disconnectedActorIds: string[] }>('POST', '/actors/disconnect', input),
 
     updateThread: (input: { threadId: string; status?: ThreadStatus; title?: string; summary?: string }) =>
       request<{ thread: ThreadMeta; disconnectedActorIds: string[] }>('POST', '/threads/update', {

@@ -11,6 +11,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
+import { readStatePath, saveReadSeqs } from '../../cli/tui/readstate.ts'
 import { createTavola } from '../../server/board.ts'
 import { isDmChannelId, normalizeHandle } from '../../shared/protocol.ts'
 import type { Message, Provider } from '../../shared/types.ts'
@@ -138,6 +139,11 @@ tavola.bus.subscribe((event) => {
     delay += 1200
   }
 })
+
+// Keep the TUI's read state in the temp folder too, as if you had last read only #general.
+process.env.TAVOLA_DATA = dir
+const snapshot = tavola.snapshot()
+saveReadSeqs(readStatePath(), `${baseUrl}|${me}`, new Map([['general', snapshot.latestSeq]]), snapshot.latestSeq)
 
 // ── Run the TUI in this terminal ───────────────────────────────────────────────
 const cli = resolve(import.meta.dirname, '..', '..', 'cli', 'tavola.ts')

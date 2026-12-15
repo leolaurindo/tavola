@@ -1,3 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { findAgents, parseTurns } from '../../cli/tui/admin.ts'
+import { loadReadSeqs, saveReadSeqs } from '../../cli/tui/readstate.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { codeBlocks, links, quote } from '../../cli/tui/content.ts'
@@ -9,7 +14,7 @@ import { createStore, MAX_MESSAGES_PER_CHANNEL } from '../../cli/tui/store.ts'
 import { SYN } from '../../cli/tui/style.ts'
 import { fit, lineWidth, strWidth, truncate, wrap } from '../../cli/tui/text.ts'
 import { layoutComposer, switcherItems } from '../../cli/tui/view.ts'
-import type { Channel, Message } from '../../shared/types.ts'
+import type { Actor, Channel, Message } from '../../shared/types.ts'
 
 const plain = (text: string) => [{ text, style: '' }]
 const texts = (lines: { text: string }[][]) => lines.map((l) => l.map((s) => s.text).join(''))
@@ -224,5 +229,93 @@ describe('tui syntax highlighting', () => {
     assert.equal(styleOf(lines[2]!, ' b'), SYN.punct)
     assert.equal(styleOf(highlightCode(['x = 1  # note'], 'python')[0]!, '# note'), SYN.comment)
     assert.equal(styleOf(highlightCode(['SELECT id FROM t'], 'sql')[0]!, 'SELECT'), SYN.keyword)
+  })
+})
+
+describe('tui read state', () => {
+  const withFile = (fn: (path: string) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavola-read-'))
+    try {
+      fn(join(dir, 'nested', 'tui.json'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('round-trips per profile, keeps the highest seq and drops removed channels', () =>
+    withFile((path) => {
+      assert.equal(loadReadSeqs(path, 'a', 100), null)
+      assert.equal(saveReadSeqs(path, 'a', new Map([['general', 10], ['old', 3]]), 100), true)
+      saveReadSeqs(path, 'b', new Map([['general', 1]]), 100)
+      saveReadSeqs(path, 'a', new Map([['general', 7]]), 100) // a second TUI that is further behind
+      assert.deepEqual(loadReadSeqs(path, 'a', 100), { general: 10 })
+      assert.deepEqual(loadReadSeqs(path, 'b', 100), { general: 1 })
+    }))
+
+  it('ignores positions from a board that was reset, and corrupt files', () =>
+    withFile((path) => {
+      saveReadSeqs(path, 'a', new Map([['general', 50]]), 50)
+      assert.deepEqual(loadReadSeqs(path, 'a', 5), {})
+      saveReadSeqs(path, 'a', new Map([['general', 2]]), 5)
+      assert.deepEqual(loadReadSeqs(path, 'a', 100), { general: 2 })
+      writeFileSync(path, '{ nope')
+      assert.equal(loadReadSeqs(path, 'a', 100), null)
+      assert.equal(saveReadSeqs(path, 'a', new Map([['general', 4]]), 100), true)
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).version, 1)
+    }))
+})
+
+describe('tui unread across runs', () => {
+  const load = (saved: Record<string, number> | null) => {
+    const s = createStore('leo')
+    s.loadSnapshot({
+      channels: [channel('general', { lastSeq: 9 }), channel('auth', { lastSeq: 8 }), channel('gone', { lastSeq: 7, archived: true })],
+      threads: [],
+      actors: [],
+      latestSeq: 9,
+      maxAgentTurns: 4,
+    })
+    s.restoreRead(saved)
+    return s
+  }
+
+  it('treats everything as read on the first run', () => assert.deepEqual(load(null).behind(), []))
+
+  it('finds channels with newer messages, including ones never seen', () => {
+    assert.deepEqual(load({ general: 9 }).behind(), [{ id: 'auth', after: 0 }])
+    assert.deepEqual(load({ general: 9, auth: 5 }).behind(), [{ id: 'auth', after: 5 }])
+  })
+
+  it('counts a message once when it arrives both live and in the catch-up', () => {
+    const s = load({ general: 9, auth: 5 })
+    const m = msg(10, { channelId: 'auth' })
+    s.apply({ type: 'message.posted', message: m }, 'general')
+    s.addUnread([msg(5, { channelId: 'auth' }), msg(8, { channelId: 'auth' }), m])
+    assert.equal(s.unread.get('auth'), 2)
+    s.markRead('auth')
+    assert.equal(s.unread.get('auth'), undefined)
+    assert.equal(s.read.get('auth'), 10)
+  })
+})
+
+describe('tui admin helpers', () => {
+  it('parses turn limits', () => {
+    assert.deepEqual(['6', '0', 'unlimited', 'default', '-1', 'abc', '1.5'].map(parseTurns), [6, 0, 0, null, undefined, undefined, undefined])
+  })
+
+  it('resolves agent handles from the nearest scope and never matches humans', () => {
+    const actor = (id: string, handle: string, over: Partial<Actor> = {}) =>
+      ({ id, handle, kind: 'agent', channels: [], threads: [], ...over }) as unknown as Actor
+    const inChannel = (channelId: string, handle: string) => ({ channels: [{ channelId, handle, joinedAt: 0 }] })
+    const actors = [
+      actor('claude-1', 'claude', inChannel('general', 'claude')),
+      actor('claude-2', 'claude', inChannel('auth', 'claude')),
+      actor('leo', 'leo', { kind: 'human' }),
+    ]
+    const ids = (h: string, ch: string | null) => findAgents(actors, h, ch, null).map((a) => a.id)
+    assert.deepEqual(ids('@claude', 'auth'), ['claude-2'])
+    assert.deepEqual(ids('claude-1', 'auth'), ['claude-1'])
+    assert.deepEqual(ids('claude', 'other'), ['claude-1', 'claude-2'])
+    assert.deepEqual(ids('leo', 'general'), [])
   })
 })

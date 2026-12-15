@@ -89,4 +89,41 @@ describe('tui client ↔ daemon contract', () => {
 
     stop()
   })
+
+  it('manages channels, settings and agent connections', async () => {
+    const client = createClient(baseUrl, { handle: 'tester' })
+
+    const made = await client.createChannel('ops', 'on call')
+    assert.deepEqual([made.created, made.channel.id, made.channel.description], [true, 'ops', 'on call'])
+    assert.equal((await client.createChannel('ops')).created, false)
+    const renamed = await client.updateChannel({ id: 'ops', name: 'Operations', maxAgentTurns: 2 })
+    assert.deepEqual([renamed.channel.id, renamed.channel.name, renamed.channel.maxAgentTurns], ['ops', 'Operations', 2])
+    assert.equal((await client.updateChannel({ id: 'ops', archived: true })).channel.archived, true)
+    assert.equal((await client.updateChannel({ id: 'ops', maxAgentTurns: null })).channel.maxAgentTurns, null)
+
+    const before = (await client.settings()).settings.maxAgentTurns
+    assert.equal((await client.updateSettings({ maxAgentTurns: 9 })).settings.maxAgentTurns, 9)
+    assert.equal((await client.updateSettings({ maxAgentTurns: null })).settings.maxAgentTurns, before)
+
+    const first = await client.postMessage({ channel: 'ops', body: 'one' })
+    const second = await client.postMessage({ channel: 'ops', body: 'two' })
+    const newer = await client.messages({ channel: 'ops', after: first.message.seq })
+    assert.deepEqual(newer.messages.map((m) => m.id), [second.message.id])
+
+    // An agent that is really listening gets released.
+    tavola.store.joinActor({ actorId: 'codex-1', handle: 'codex', channel: 'ops', kind: 'agent', provider: 'codex' })
+    for (const target of [{ actorId: 'codex-1' }, { channel: 'ops' }]) {
+      const watching = fetch(`${baseUrl}/api/watch?actor=codex-1`).then((r) => r.text())
+      for (let i = 0; i < 100 && tavola.snapshot().actors.find((a) => a.id === 'codex-1')?.presence !== 'listening'; i += 1) {
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.deepEqual((await client.disconnect(target)).disconnectedActorIds, ['codex-1'])
+      await watching
+    }
+    assert.deepEqual((await client.disconnect({ threadId: first.message.id })).disconnectedActorIds, [])
+
+    assert.equal((await client.deleteChannel('ops')).channelId, 'ops')
+    assert.ok(!(await client.snapshot()).channels.some((c) => c.id === 'ops'))
+    await assert.rejects(client.deleteChannel('general'), /cannot be deleted/)
+  })
 })

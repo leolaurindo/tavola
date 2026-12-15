@@ -17,6 +17,10 @@ export const createStore = (me: string) => {
   const messages = new Map<string, Message[]>()
   const hasOlder = new Map<string, boolean>()
   const unread = new Map<string, number>()
+  /** Seqs behind each unread count, so a message seen both live and in a catch-up fetch counts once. */
+  const unreadSeqs = new Map<string, Set<number>>()
+  /** Last-read seq per channel (persisted between runs). */
+  const read = new Map<string, number>()
   let latestSeq = 0
 
   /** Merges by id in seq order. Only live appends trim (oldest first) — user-requested history is kept. */
@@ -34,6 +38,21 @@ export const createStore = (me: string) => {
 
   const isMine = (m: Message) => m.authorActorId === me || (m.authorKind === 'human' && m.authorHandle === me)
 
+  const addUnread = (m: Message) => {
+    if (isMine(m) || m.seq <= (read.get(m.channelId) ?? 0)) return
+    const seqs = unreadSeqs.get(m.channelId) ?? new Set<number>()
+    seqs.add(m.seq)
+    unreadSeqs.set(m.channelId, seqs)
+    unread.set(m.channelId, seqs.size)
+  }
+
+  const markRead = (channelId: string) => {
+    unread.delete(channelId)
+    unreadSeqs.delete(channelId)
+    const lastSeq = channels.get(channelId)?.lastSeq
+    if (lastSeq !== undefined) read.set(channelId, Math.max(read.get(channelId) ?? 0, lastSeq))
+  }
+
   const actorLabel = (id: string) => {
     const a = actors.get(id)
     return a ? a.handle : id
@@ -46,6 +65,7 @@ export const createStore = (me: string) => {
     messages,
     hasOlder,
     unread,
+    read,
     get latestSeq() {
       return latestSeq
     },
@@ -77,10 +97,9 @@ export const createStore = (me: string) => {
           latestSeq = Math.max(latestSeq, m.seq)
           if (messages.has(m.channelId)) merge(m.channelId, [m], true)
           const ch = channels.get(m.channelId)
-          if (ch) channels.set(ch.id, { ...ch, lastSeq: m.seq, messageCount: ch.messageCount + 1 })
-          if (m.channelId !== activeChannelId && !isMine(m)) {
-            unread.set(m.channelId, (unread.get(m.channelId) ?? 0) + 1)
-          }
+          if (ch) channels.set(ch.id, { ...ch, lastSeq: Math.max(ch.lastSeq, m.seq), messageCount: ch.messageCount + 1 })
+          if (m.channelId === activeChannelId) markRead(m.channelId)
+          else addUnread(m)
           break
         }
         case 'channel.created':
@@ -91,6 +110,8 @@ export const createStore = (me: string) => {
           channels.delete(event.channelId)
           messages.delete(event.channelId)
           unread.delete(event.channelId)
+          unreadSeqs.delete(event.channelId)
+          read.delete(event.channelId)
           break
         case 'thread.updated':
           threads.set(event.thread.id, event.thread)
@@ -108,7 +129,23 @@ export const createStore = (me: string) => {
       }
     },
 
-    markRead: (channelId: string) => unread.delete(channelId),
+    markRead,
+
+    /** Restores saved positions. With none (first run), everything already on the board is read. */
+    restoreRead: (saved: Record<string, number> | null) => {
+      for (const c of channels.values()) {
+        if (!saved) read.set(c.id, c.lastSeq)
+        else if (saved[c.id] !== undefined) read.set(c.id, saved[c.id]!)
+      }
+    },
+
+    /** Visible channels holding messages past the last-read position. */
+    behind: (): { id: string; after: number }[] =>
+      [...channels.values()]
+        .filter((c) => !c.archived && c.lastSeq > (read.get(c.id) ?? 0))
+        .map((c) => ({ id: c.id, after: read.get(c.id) ?? 0 })),
+
+    addUnread: (list: readonly Message[]) => list.forEach(addUnread),
 
     /** Visible channels (alphabetical) followed by DMs (most recent first). */
     sidebar: (): SidebarItem[] => {
@@ -116,7 +153,7 @@ export const createStore = (me: string) => {
       const regular = all
         .filter((c) => c.kind === 'channel' && !isDmChannelId(c.id))
         .sort((a, b) => a.id.localeCompare(b.id))
-        .map((c): SidebarItem => ({ id: c.id, label: `# ${c.id}`, kind: 'channel' }))
+        .map((c): SidebarItem => ({ id: c.id, label: `# ${c.name || c.id}`, kind: 'channel' }))
       const dms = all
         .filter((c) => c.kind === 'dm' || isDmChannelId(c.id))
         .sort((a, b) => b.lastSeq - a.lastSeq)
