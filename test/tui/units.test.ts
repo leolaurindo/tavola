@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { codeBlocks, links, quote } from '../../cli/tui/content.ts'
 import { createEditor } from '../../cli/tui/editor.ts'
+import { highlightCode } from '../../cli/tui/highlight.ts'
 import { renderMarkdown } from '../../cli/tui/markdown.ts'
 import { createSseParser } from '../../cli/tui/sse.ts'
 import { createStore, MAX_MESSAGES_PER_CHANNEL } from '../../cli/tui/store.ts'
+import { SYN } from '../../cli/tui/style.ts'
 import { fit, lineWidth, strWidth, truncate, wrap } from '../../cli/tui/text.ts'
 import { layoutComposer, switcherItems } from '../../cli/tui/view.ts'
 import type { Channel, Message } from '../../shared/types.ts'
@@ -202,5 +204,25 @@ describe('tui switcher', () => {
     assert.deepEqual(switcherItems(s, 'front').map((i) => i.channelId), ['frontend'])
     assert.equal(switcherItems(s, 'atrf')[0]?.threadId, 't1')
     assert.equal(switcherItems(s, '').length, 3)
+  })
+})
+
+describe('tui syntax highlighting', () => {
+  const styleOf = (line: { text: string; style: string }[], text: string) => line.find((s) => s.text.includes(text))?.style
+  it('colors keywords, strings, numbers, calls and comments', () => {
+    const [l] = highlightCode(['const x = fmt("hi", 42) // done'], 'ts')
+    assert.equal(styleOf(l!, 'const'), SYN.keyword)
+    assert.equal(styleOf(l!, '"hi"'), SYN.string)
+    assert.equal(styleOf(l!, '42'), SYN.number)
+    assert.equal(styleOf(l!, 'fmt'), SYN.fn)
+    assert.equal(styleOf(l!, '// done'), SYN.comment)
+    assert.equal(texts([l!])[0], 'const x = fmt("hi", 42) // done')
+  })
+  it('tracks block comments across lines and # comments per language', () => {
+    const lines = highlightCode(['a /* start', 'still', 'end */ b'], 'c')
+    assert.equal(styleOf(lines[1]!, 'still'), SYN.comment)
+    assert.equal(styleOf(lines[2]!, ' b'), SYN.punct)
+    assert.equal(styleOf(highlightCode(['x = 1  # note'], 'python')[0]!, '# note'), SYN.comment)
+    assert.equal(styleOf(highlightCode(['SELECT id FROM t'], 'sql')[0]!, 'SELECT'), SYN.keyword)
   })
 })

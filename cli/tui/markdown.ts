@@ -1,3 +1,4 @@
+import { highlightCode } from './highlight.ts'
 import { S } from './style.ts'
 import type { Line, Seg } from './text.ts'
 
@@ -30,14 +31,21 @@ export const inline = (text: string, base = ''): Seg[] => {
 
 export const renderMarkdown = (body: string): Line[] => {
   const lines: Line[] = []
-  let inFence = false
+  let fence: { lang: string; code: string[] } | null = null
+  const flush = () => {
+    if (!fence) return
+    for (const l of highlightCode(fence.code, fence.lang)) lines.push([{ text: '▏ ', style: S.gutter }, ...l])
+    fence = null
+  }
   for (const raw of body.replace(/\r\n?/g, '\n').split('\n')) {
-    if (/^\s*```/.test(raw)) {
-      inFence = !inFence
+    const marker = /^\s*```\s*([\w+#.-]*)/.exec(raw)
+    if (marker) {
+      if (fence) flush()
+      else fence = { lang: marker[1] ?? '', code: [] }
       continue
     }
-    if (inFence) {
-      lines.push([{ text: '▏ ', style: S.gutter }, { text: raw, style: S.codeBlock }])
+    if (fence) {
+      fence.code.push(raw)
       continue
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(raw)
@@ -57,6 +65,7 @@ export const renderMarkdown = (body: string): Line[] => {
     }
     lines.push(inline(raw))
   }
+  flush() // unterminated fence: still show it as code
   while (lines.length > 1 && lines[lines.length - 1]!.every((s) => s.text.trim() === '')) lines.pop()
   return lines
 }

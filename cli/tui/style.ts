@@ -1,9 +1,13 @@
 import type { Provider } from '../../shared/types.ts'
 
-/** ANSI SGR palette. Honors NO_COLOR (https://no-color.org) by dropping colors but keeping emphasis. */
+/**
+ * Palette: only the 16 standard ANSI colors (plus bold/dim/italic/underline) and never a
+ * background, so the TUI inherits the terminal's own theme and background. NO_COLOR
+ * (https://no-color.org) drops colors but keeps emphasis.
+ */
 const noColor = Boolean(process.env.NO_COLOR)
 const sgr = (code: string) => `\x1b[${code}m`
-const color = (code: string) => (noColor ? '' : sgr(code))
+const color = (code: string, fallback = '') => (noColor ? (fallback ? sgr(fallback) : '') : sgr(code))
 
 export const RESET = sgr('0')
 
@@ -12,28 +16,43 @@ export const S = {
   bold: sgr('1'),
   dim: sgr('2'),
   italic: sgr('3'),
-  inverse: sgr('7'),
-  header: noColor ? sgr('7') : sgr('1;38;5;255;48;5;24'),
-  selected: noColor ? sgr('7') : sgr('48;5;237'),
-  activeItem: noColor ? sgr('1;7') : sgr('1;38;5;255;48;5;24'),
+  header: sgr('1'),
+  selected: sgr('1'),
+  activeItem: color('1;36', '1'),
+  cursorItem: color('1;33', '1;4'),
+  badge: color('1;33', '1'),
   section: sgr('2;1'),
-  code: color('38;5;180'),
-  codeBlock: color('38;5;180'),
-  mention: noColor ? sgr('1') : sgr('1;38;5;81'),
-  link: color('4;38;5;75'),
-  error: noColor ? sgr('1') : sgr('1;38;5;203'),
-  warn: color('38;5;214'),
-  ok: color('38;5;114'),
-  unread: noColor ? sgr('1') : sgr('1;38;5;214'),
-  gutter: color('38;5;240'),
+  code: color('33'),
+  codeBlock: '',
+  mention: color('1;36', '1'),
+  link: color('4;34', '4'),
+  error: color('1;31', '1'),
+  warn: color('33'),
+  ok: color('32'),
+  unread: color('1;33', '1'),
+  gutter: color('90', '2'),
 } as const
 
-const PROVIDER_STYLE: Record<Provider, string> = {
-  human: color('1;38;5;222'),
-  claude: color('1;38;5;209'),
-  codex: color('1;38;5;114'),
-  gemini: color('1;38;5;75'),
-  other: color('1;38;5;250'),
+/** Syntax token styles for fenced code. */
+export const SYN = {
+  keyword: color('35'),
+  string: color('32'),
+  comment: color('90;3', '2'),
+  number: color('33'),
+  fn: color('34'),
+  type: color('36'),
+  punct: '',
+} as const
+
+const PROVIDER_COLOR: Record<Provider, string> = {
+  human: '35',
+  claude: '33',
+  codex: '32',
+  gemini: '34',
+  other: '36',
 }
 
-export const providerStyle = (provider: Provider): string => PROVIDER_STYLE[provider] || S.bold
+/** Bold author color (names). */
+export const providerStyle = (provider: Provider): string => color(`1;${PROVIDER_COLOR[provider] ?? '37'}`, '1')
+/** Plain author color (the message bar). */
+export const providerBar = (provider: Provider): string => color(PROVIDER_COLOR[provider] ?? '37')

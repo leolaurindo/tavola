@@ -3,7 +3,7 @@ import type { Actor, Message } from '../../shared/types.ts'
 import type { Editor } from './editor.ts'
 import { renderMarkdown } from './markdown.ts'
 import type { Store } from './store.ts'
-import { providerStyle, S } from './style.ts'
+import { providerBar, providerStyle, S } from './style.ts'
 import { fit, graphemes, graphemeWidth, type Line, lineWidth, strWidth, truncate, wrap } from './text.ts'
 
 /** Where keys go: typing in the composer, shortcuts on the message list, or the sidebar. */
@@ -97,17 +97,25 @@ const bodyLines = (m: Message, width: number): Line[] => {
   return lines
 }
 
-const messageRows = (m: Message, width: number, indent: number, extra: Line = []): Row[] => {
+/**
+ * One message: a colored `▎` bar in the author's color down the whole block, the author's name
+ * without `@` (so it never looks like a mention), their role, and the time. Your own posts say "you".
+ */
+const messageRows = (m: Message, width: number, indent: number, me: string, extra: Line = []): Row[] => {
   const pad = { text: ' '.repeat(indent), style: '' }
+  const bar = { text: '▎ ', style: providerBar(m.authorProvider) }
+  const mine = m.authorKind === 'human' && (m.authorHandle === me || m.authorActorId === me)
+  const role = m.authorKind === 'human' ? 'human' : m.authorProvider === m.authorHandle ? 'agent' : `${m.authorProvider} agent`
   const header: Line = [
     pad,
-    { text: `@${m.authorHandle}`, style: providerStyle(m.authorProvider) },
-    { text: `  ${m.authorProvider} · ${fmtTime(m.createdAt)}`, style: S.dim },
+    bar,
+    { text: mine ? 'you' : m.authorHandle, style: providerStyle(m.authorProvider) },
+    { text: `  ${mine ? '' : `${role} · `}${fmtTime(m.createdAt)}`, style: S.dim },
     ...extra,
   ]
   if (m.loopSuppressed) header.push({ text: '  ⏸ agents paused (anti-loop)', style: S.warn })
   const rows: Row[] = [{ line: header, msgId: m.id }]
-  for (const l of bodyLines(m, Math.max(10, width - indent))) rows.push({ line: [pad, ...l], msgId: m.id })
+  for (const l of bodyLines(m, Math.max(10, width - indent - 2))) rows.push({ line: [pad, bar, ...l], msgId: m.id })
   return rows
 }
 
@@ -134,7 +142,7 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
       for (const l of renderMarkdown(meta.summary)) for (const w of wrap(l, width)) rows.push({ line: w })
       rows.push(blank())
     }
-    for (const m of scopeMessages(store, ui)) rows.push(...messageRows(m, width, m.id === ui.threadId ? 0 : 2), blank())
+    for (const m of scopeMessages(store, ui)) rows.push(...messageRows(m, width, m.id === ui.threadId ? 0 : 2, ui.me), blank())
     if (!all.some((x) => x.id === ui.threadId)) rows.push({ line: [{ text: 'Loading thread…', style: S.dim }] })
     return rows
   }
@@ -146,7 +154,7 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
       extra.push({ text: `  ◆ ${meta?.title || 'thread'}`, style: S.bold })
       if (meta?.status === 'resolved') extra.push({ text: ' ✓ resolved', style: S.ok })
     }
-    rows.push(...messageRows(group.root, width, 0, extra))
+    rows.push(...messageRows(group.root, width, 0, ui.me, extra))
     const hidden = group.replies.length - REPLIES_PREVIEW
     if (hidden > 0) {
       rows.push({
@@ -154,7 +162,7 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
         msgId: group.root.id,
       })
     }
-    for (const r of group.replies.slice(-REPLIES_PREVIEW)) rows.push(...messageRows(r, width, 2))
+    for (const r of group.replies.slice(-REPLIES_PREVIEW)) rows.push(...messageRows(r, width, 2, ui.me))
     rows.push(blank())
   }
   if (all.length === 0) rows.push({ line: [{ text: 'No messages yet. Say hi!', style: S.dim }] })
@@ -252,12 +260,12 @@ const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Line
     const num = i < 9 ? `${i + 1} ` : '  '
     const label = fit([{ text: num, style: S.dim }, { text: item.label, style: '' }], width - strWidth(badge))
     if (ui.focus === 'sidebar' && i === ui.sideIndex) {
-      out.push(fit([...label, { text: badge, style: '' }], width).map((s) => ({ ...s, style: S.selected + S.bold })))
+      out.push(fit([{ text: '› ', style: S.cursorItem }, { text: item.label, style: S.cursorItem }, { text: badge, style: S.unread }], width))
       return
     }
     out.push(
       item.id === ui.channelId
-        ? fit([...label, { text: badge, style: '' }], width).map((s) => ({ ...s, style: S.activeItem }))
+        ? fit([{ text: num, style: S.activeItem }, { text: item.label, style: S.activeItem }, { text: badge, style: S.unread }], width)
         : [...label, { text: badge, style: S.unread }],
     )
   })
@@ -328,7 +336,7 @@ const scopeLabel = (store: Store, ui: Ui): string => {
 }
 
 const statusLine = (ui: Ui, rangeSize: number): Line => {
-  const badge = (text: string): Line[number] => ({ text: ` ${text} `, style: S.header })
+  const badge = (text: string): Line[number] => ({ text: ` ${text} `, style: S.badge })
   const hint = (text: string): Line[number] => ({ text: ` ${text}`, style: S.dim })
   if (ui.notice) return [{ text: ` ${ui.notice.text}`, style: ui.notice.style }]
   if (ui.switcher) return [badge('JUMP'), hint('type to filter · ↑↓ choose · Enter open · Esc close')]
@@ -370,14 +378,14 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
   const bodyH = Math.max(1, rows - 2 - comp.rows.length)
 
   // Header
-  const left: Line = [{ text: ' Távola ', style: S.header }, { text: ` ${scopeLabel(store, ui)} `, style: S.header }]
+  const left: Line = [{ text: ' Távola ', style: S.header }, { text: ` ${scopeLabel(store, ui)} `, style: S.activeItem }]
   const right: Line = [
-    { text: ui.connected ? ' ● live ' : ' ○ reconnecting… ', style: S.header },
-    { text: ` @${ui.me} `, style: S.header },
+    ui.connected ? { text: ' ● live ', style: S.ok } : { text: ' ○ reconnecting… ', style: S.warn },
+    { text: ` ${ui.me} `, style: S.dim },
   ]
   const leftFit = truncate(left, Math.max(0, cols - lineWidth(right)))
-  const gap = { text: ' '.repeat(Math.max(0, cols - lineWidth(leftFit) - lineWidth(right))), style: S.header }
-  const header = fit([...leftFit, gap, ...right], cols, S.header)
+  const gap = { text: ' '.repeat(Math.max(0, cols - lineWidth(leftFit) - lineWidth(right))), style: '' }
+  const header = fit([...leftFit, gap, ...right], cols)
 
   // Message pane (bottom-anchored), help, or the switcher overlay.
   const all: Row[] = ui.switcher
