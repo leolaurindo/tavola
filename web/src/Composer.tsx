@@ -5,6 +5,7 @@ import {
   splitComposerHighlights,
 } from '../../shared/mentions.ts'
 import type { PresenceState, Provider } from '../../shared/types.ts'
+import { isAndroidApp } from './desktop.ts'
 import type { Messages } from './i18n.ts'
 import { ProviderIcon } from './ProviderIcon.tsx'
 
@@ -42,6 +43,10 @@ export const Composer = ({
   const [caret, setCaret] = useState(0)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [dismissedAt, setDismissedAt] = useState<number | null>(null)
+  const isTouchComposer = () =>
+    isAndroidApp() ||
+    window.matchMedia('(pointer: coarse)').matches ||
+    window.matchMedia('(max-width: 780px)').matches
 
   const active = useMemo(() => findActiveMention(value, caret), [value, caret])
 
@@ -83,8 +88,10 @@ export const Composer = ({
       return
     }
     el.style.height = 'auto'
-    const minHeight = window.matchMedia('(max-width: 780px)').matches ? 38 : 44
-    const nextHeight = Math.min(Math.max(el.scrollHeight, minHeight), 160)
+    const compact = window.matchMedia('(max-width: 780px)').matches
+    const minHeight = compact ? 38 : 44
+    const maxHeight = compact ? 120 : 160
+    const nextHeight = Math.min(Math.max(el.scrollHeight, minHeight), maxHeight)
     el.style.height = `${nextHeight}px`
     if (backdropRef.current) {
       backdropRef.current.scrollTop = el.scrollTop
@@ -174,6 +181,7 @@ export const Composer = ({
             ref={textareaRef}
             className="composer-textarea"
             rows={1}
+            enterKeyHint={isTouchComposer() ? 'enter' : 'send'}
             value={value}
             placeholder={placeholder}
             onChange={(e) => {
@@ -213,9 +221,21 @@ export const Composer = ({
                 }
               }
 
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                onSend()
+              if (e.nativeEvent.isComposing) return
+
+              if (e.key === 'Enter') {
+                const touch = isTouchComposer()
+                if (touch) {
+                  if (e.metaKey || e.ctrlKey) {
+                    e.preventDefault()
+                    onSend()
+                  }
+                  return
+                }
+                if (!e.shiftKey) {
+                  e.preventDefault()
+                  onSend()
+                }
               }
             }}
           />
