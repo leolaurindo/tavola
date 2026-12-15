@@ -3,7 +3,7 @@ import type { Actor, Message } from '../../shared/types.ts'
 import type { Editor } from './editor.ts'
 import { renderMarkdown } from './markdown.ts'
 import type { Store } from './store.ts'
-import { providerStyle, S } from './style.ts'
+import { S } from './style.ts'
 import { fit, graphemes, graphemeWidth, type Line, lineWidth, strWidth, truncate, wrap } from './text.ts'
 
 /** Where keys go: typing in the composer, shortcuts on the message list, or the sidebar. */
@@ -88,11 +88,11 @@ const fmtTime = (ts: number): string => {
 
 /** Wrapped body lines per (message, width), so keystrokes don't re-wrap the whole history. */
 const bodyCache = new Map<string, { key: string; lines: Line[] }>()
-const bodyLines = (m: Message, width: number): Line[] => {
+const bodyLines = (m: Message, width: number, me: string): Line[] => {
   const key = `${width}|${m.body.length}`
   const hit = bodyCache.get(m.id)
   if (hit && hit.key === key) return hit.lines
-  const lines = renderMarkdown(m.body).flatMap((l) => wrap(l, width))
+  const lines = renderMarkdown(m.body, me).flatMap((l) => wrap(l, width))
   if (bodyCache.size > 5000) bodyCache.clear()
   bodyCache.set(m.id, { key, lines })
   return lines
@@ -108,8 +108,8 @@ const isMine = (m: Message, me: string) => m.authorKind === 'human' && (m.author
  */
 const headerLine = (m: Message, ctx: Ctx, suffix: Line = []): Line => {
   const mine = isMine(m, ctx.me)
-  const left: Line = [{ text: m.authorHandle, style: mine ? S.mention : S.bold }]
-  if (mine) left.push({ text: ' (you)', style: S.mention })
+  const left: Line = [{ text: m.authorHandle, style: S.author }]
+  if (mine) left.push({ text: ' (you)', style: S.author })
   else if (!m.authorHandle.startsWith(m.authorProvider) && m.authorProvider !== 'human') {
     left.push({ text: ` · ${m.authorProvider}`, style: S.dim })
   }
@@ -122,7 +122,7 @@ const headerLine = (m: Message, ctx: Ctx, suffix: Line = []): Line => {
 
 const messageRows = (m: Message, ctx: Ctx, suffix?: Line): Row[] => {
   const rows: Row[] = [{ line: headerLine(m, ctx, suffix), msgId: m.id }]
-  for (const l of bodyLines(m, Math.max(10, ctx.width - 2))) rows.push({ line: [{ text: '  ', style: '' }, ...l], msgId: m.id })
+  for (const l of bodyLines(m, Math.max(10, ctx.width - 2), ctx.me)) rows.push({ line: [{ text: '  ', style: '' }, ...l], msgId: m.id })
   return rows
 }
 
@@ -187,7 +187,7 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
       if (last) {
         const preview: Line = [
           { text: `    ${fmtTime(last.createdAt)} `, style: S.dim },
-          { text: isMine(last, ui.me) ? 'you' : last.authorHandle, style: isMine(last, ui.me) ? S.mention : S.bold },
+          { text: isMine(last, ui.me) ? 'you' : last.authorHandle, style: S.author },
         ]
         preview.push({ text: `: ${snippet(last.body)}`, style: '' })
         rows.push({ line: truncate(preview, width), msgId: group.root.id })
@@ -253,7 +253,7 @@ const switcherRows = (store: Store, ui: Ui, width: number, height: number): Row[
     const active = start + i === sw.index
     const line = fit(
       [
-        { text: active ? '▌ ' : '  ', style: S.mention },
+        { text: active ? '▌ ' : '  ', style: S.marker },
         { text: it.label, style: active ? S.bold : '' },
         { text: `  ${it.hint}`, style: S.dim },
       ],
@@ -274,7 +274,7 @@ const presence = (a: Actor): Line => {
         : a.presence === 'active'
           ? { text: '● ', style: S.warn }
           : { text: '○ ', style: S.dim }
-  return [mark, { text: a.handle, style: providerStyle(a.provider) }]
+  return [mark, { text: a.handle, style: '' }]
 }
 
 const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Line[] => {
@@ -471,7 +471,7 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
   for (let i = 0; i < bodyH; i += 1) {
     const row = i >= padTop ? visible[i - padTop] : undefined
     const sel = row?.msgId !== undefined && highlighted.has(row.msgId)
-    const gutter = { text: sel ? '▌' : ' ', style: S.mention }
+    const gutter = { text: sel ? '▌' : ' ', style: S.marker }
     const pane = fit(row?.line ?? [], mainW)
     const side: Line = showSidebar
       ? [{ text: ' ', style: '' }, ...fit(sidebar[i] ?? [], sideW), { text: ' │', style: S.gutter }]
@@ -479,7 +479,7 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
     const lr = leftRows[i]
     const open = lr?.msgId !== undefined && lr.msgId === ui.threadId
     const leftPart: Line = split
-      ? [{ text: open ? '›' : ' ', style: S.mention }, ...fit(lr?.line ?? [], leftW).map((s) => (open ? s : { ...s, style: S.dim + s.style })), { text: ' │', style: S.gutter }]
+      ? [{ text: open ? '›' : ' ', style: S.marker }, ...fit(lr?.line ?? [], leftW).map((s) => (open ? s : { ...s, style: S.dim + s.style })), { text: ' │', style: S.gutter }]
       : []
     lines.push([...side, ...leftPart, gutter, ...(sel ? pane.map((s) => ({ ...s, style: S.selected + s.style })) : pane), { text: ' ', style: '' }])
   }

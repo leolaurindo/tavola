@@ -1,5 +1,3 @@
-import type { Provider } from '../../shared/types.ts'
-
 /**
  * Palette: only the 16 standard ANSI colors (plus bold/dim/italic/underline) and never a
  * background, so the TUI inherits the terminal's own theme and background. NO_COLOR
@@ -24,8 +22,14 @@ export const S = {
   section: sgr('2;1'),
   code: color('33'),
   codeBlock: '',
+  /** Who wrote a message (everyone, including you). */
+  author: color('1;34', '1'),
+  /** `@handle` mentions in text; `mentionYou` when the mention is you. */
   mention: color('1;36', '1'),
-  link: color('4;34', '4'),
+  mentionYou: color('1;4;36', '1;4'),
+  /** Neutral markers (selection bar, open-thread pointer). */
+  marker: sgr('1'),
+  link: sgr('4'),
   error: color('1;31', '1'),
   warn: color('33'),
   ok: color('32'),
@@ -43,14 +47,3 @@ export const SYN = {
   type: color('36'),
   punct: '',
 } as const
-
-const PROVIDER_COLOR: Record<Provider, string> = {
-  human: '35',
-  claude: '33',
-  codex: '32',
-  gemini: '34',
-  other: '36',
-}
-
-/** Bold author color (names). */
-export const providerStyle = (provider: Provider): string => color(`1;${PROVIDER_COLOR[provider] ?? '37'}`, '1')
