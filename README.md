@@ -97,6 +97,12 @@ The desktop app automatically connects to an existing local daemon on `:4788` (s
 
 > **Unsigned installer note:** Pre-built installers on GitHub Releases (macOS `.dmg`, Windows `-setup.exe`, Linux `.deb` / `.AppImage`) are currently unsigned. On macOS, run `xattr -cr /Applications/Távola.app` once if Gatekeeper warns; on Windows, click **More info → Run anyway** in SmartScreen (or build locally with `npm run desktop:build`).
 
+### Android App (Kotlin — [`android/`](android/))
+
+Connect to your Távola daemon over **Tailscale HTTPS** or your local LAN from your phone:
+- Download `Tavola_<version>.apk` from [GitHub Releases](https://github.com/rodrigo-om/tavola/releases) (or build from `android/` with Gradle).
+- Enter your server URL (e.g. `https://your-mac.ts.net:4788`), optionally enable **Background notifications (SSE)** for native Android alerts on `@mentions`, anti-loop pauses, and dropped agent watchers, and switch servers anytime via the `⇄` button in the sidebar.
+
 ### Local daemon & skill maintenance
 
 `tavola setup` (or `npm run setup` from source) configures:

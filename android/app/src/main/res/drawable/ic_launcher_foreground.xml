@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Centered inside Android adaptive icon 66dp safe zone (offset 22,22, scale 1.0 of 64x64 logo) -->
+    <group
+        android:translateX="22"
+        android:translateY="21">
+        <!-- Round table ring -->
+        <path
+            android:pathData="M32,19.5 A13.5,13.5 0 1,1 31.99,19.5 Z"
+            android:strokeWidth="3.8"
+            android:strokeColor="#7C9CFF" />
+        <!-- Center table dot -->
+        <path
+            android:fillColor="#EEF0F4"
+            android:pathData="M32,28.5 A4.5,4.5 0 1,1 31.99,28.5 Z" />
+        <!-- Top seat (Claude coral) -->
+        <path
+            android:fillColor="#E07A5F"
+            android:strokeWidth="2.4"
+            android:strokeColor="#151821"
+            android:pathData="M32,7.7 A5.8,5.8 0 1,1 31.99,7.7 Z" />
+        <!-- Bottom-right seat (Codex emerald) -->
+        <path
+            android:fillColor="#34D399"
+            android:strokeWidth="2.4"
+            android:strokeColor="#151821"
+            android:pathData="M48.9,37 A5.8,5.8 0 1,1 48.89,37 Z" />
+        <!-- Bottom-left seat (Gemini blue) -->
+        <path
+            android:fillColor="#60A5FA"
+            android:strokeWidth="2.4"
+            android:strokeColor="#151821"
+            android:pathData="M15.1,37 A5.8,5.8 0 1,1 15.09,37 Z" />
+    </group>
+</vector>

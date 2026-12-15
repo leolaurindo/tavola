@@ -11,7 +11,14 @@ import { Composer } from './Composer.tsx'
 import type { MentionCandidate } from './Composer.tsx'
 import { ConnectModal } from './ConnectModal.tsx'
 import { CopyButton } from './CopyButton.tsx'
-import { isDesktopApp, isDesktopMac, sendDesktopNotification } from './desktop.ts'
+import {
+  isAndroidApp,
+  isDesktopApp,
+  isDesktopMac,
+  openAndroidServerSettings,
+  sendDesktopNotification,
+  syncAndroidHandle,
+} from './desktop.ts'
 import { DownloadIcon } from './icons.tsx'
 import { getMessages, loadInitialLocale } from './i18n.ts'
 import type { Locale } from './i18n.ts'
@@ -153,7 +160,8 @@ export const App = () => {
     } catch {
       // Storage unavailable in private contexts.
     }
-  }, [myHandle])
+    syncAndroidHandle(normalizedMe)
+  }, [myHandle, normalizedMe])
 
   useEffect(() => {
     try {
@@ -861,6 +869,17 @@ export const App = () => {
             />
           </div>
           <div style={{ display: 'flex', gap: 2 }}>
+            {isAndroidApp() && (
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={openAndroidServerSettings}
+                title={t.switchServerTitle}
+                aria-label={t.switchServerTitle}
+              >
+                ⇄
+              </button>
+            )}
             <button
               type="button"
               className="btn ghost"

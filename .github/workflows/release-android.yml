@@ -1,0 +1,102 @@
+name: release-android
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional existing release tag to attach the APK to (e.g. v0.3.0). Leave empty to only upload as workflow artifact.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine release tag and ref
+        id: meta
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DEFAULT_REF: ${{ github.ref_name }}
+        run: |
+          TAG="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -n "$EVENT_TAG" ]; then
+            REF="$EVENT_TAG"
+          else
+            REF="$DEFAULT_REF"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Decode release keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Android release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          EXTRA_ARGS=""
+          if [ -n "$TAG" ]; then
+            EXTRA_ARGS="-PtavolaVersion=${TAG#v}"
+          fi
+          gradle assembleRelease $EXTRA_ARGS --no-daemon
+
+      - name: Prepare versioned APK file
+        id: apk
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          VER="${TAG#v}"
+          if [ -z "$VER" ]; then
+            VER=$(node -p "require('./package.json').version")
+          fi
+          SRC=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "No release APK found" >&2
+            exit 1
+          fi
+          DEST="Tavola_${VER}.apk"
+          cp "$SRC" "$DEST"
+          ls -lh "$DEST"
+          echo "path=$DEST" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tavola-android-apk
+          path: ${{ steps.apk.outputs.path }}
+
+      - name: Upload APK to GitHub Release
+        if: steps.meta.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        run: gh release upload "$TAG" "$APK_PATH" --clobber
