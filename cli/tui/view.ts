@@ -91,7 +91,7 @@ const HELP: readonly string[] = [
   '- `/maxturns <n | unlimited | default>` agent turns before pausing (`--channel` for this channel only)',
   '- `/disconnect <handle>` one agent, or `/disconnect` everyone listening in this thread or channel',
   '',
-  '**Mouse** (off by default; `/mouse` or `tavola tui --mouse` turns it on)',
+  '**Mouse** (off by default; `/mouse` turns it on or off and is remembered)',
   '- Wheel scrolls · click a channel or message, again to open its thread · hold `Shift` to select text',
   '',
   'Press `Esc` or `?` to close.',

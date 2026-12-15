@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgents, parseTurns } from '../../cli/tui/admin.ts'
 import { createMouseFilter, type MouseEvent } from '../../cli/tui/mouse.ts'
-import { loadReadSeqs, saveReadSeqs } from '../../cli/tui/readstate.ts'
+import { loadPrefs, loadReadSeqs, savePrefs, saveReadSeqs } from '../../cli/tui/readstate.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { codeBlocks, links, quote } from '../../cli/tui/content.ts'
@@ -251,6 +251,17 @@ describe('tui read state', () => {
       saveReadSeqs(path, 'a', new Map([['general', 7]]), 100) // a second TUI that is further behind
       assert.deepEqual(loadReadSeqs(path, 'a', 100), { general: 10 })
       assert.deepEqual(loadReadSeqs(path, 'b', 100), { general: 1 })
+    }))
+
+  it('keeps preferences and read positions independent', () =>
+    withFile((path) => {
+      assert.deepEqual(loadPrefs(path), {})
+      savePrefs(path, { mouse: true })
+      saveReadSeqs(path, 'a', new Map([['general', 2]]), 5)
+      savePrefs(path, { sidebar: false })
+      assert.deepEqual(loadPrefs(path), { mouse: true, sidebar: false })
+      assert.deepEqual(loadReadSeqs(path, 'a', 5), { general: 2 })
+      assert.equal(loadReadSeqs(path, 'new', 5), null)
     }))
 
   it('ignores positions from a board that was reset, and corrupt files', () =>

@@ -10,7 +10,7 @@ import { copyToClipboard } from './clipboard.ts'
 import { channelMarkdown, channelRef, codeBlocks, links, messagesMarkdown, quote, threadMarkdown } from './content.ts'
 import { createEditor, type Editor } from './editor.ts'
 import type { MouseEvent } from './mouse.ts'
-import { loadReadSeqs, readStatePath, saveReadSeqs } from './readstate.ts'
+import { loadPrefs, loadReadSeqs, readStatePath, savePrefs, saveReadSeqs } from './readstate.ts'
 import { createStore } from './store.ts'
 import { S } from './style.ts'
 import { createTerminal, type Key } from './term.ts'
@@ -90,13 +90,15 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   store.restoreRead(loadReadSeqs(statePath, profile, store.latestSeq))
   const saveRead = () => saveReadSeqs(statePath, profile, store.read, store.latestSeq)
 
+  const prefs = loadPrefs(statePath)
+
   const ui: Ui = {
     channelId: null,
     threadId: null,
     scroll: 0,
     focus: 'composer',
     sideIndex: 0,
-    sidebarHidden: Boolean(flags['no-sidebar']),
+    sidebarHidden: Boolean(flags['no-sidebar']) || prefs.sidebar === false,
     selected: null,
     visual: null,
     menu: null,
@@ -110,7 +112,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
   }
   const editor = createEditor()
   const term = createTerminal()
-  term.setMouse(Boolean(flags.mouse))
+  term.setMouse(Boolean(flags.mouse) || prefs.mouse === true)
   const history: string[] = []
   let hist: { index: number; draft: string } | null = null
   let lastSearch = ''
@@ -173,6 +175,11 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     if (!target) return toComposer()
     ui.focus = 'list'
     ui.selected = target
+  }
+
+  const toggleSidebar = () => {
+    ui.sidebarHidden = !ui.sidebarHidden
+    savePrefs(statePath, { sidebar: !ui.sidebarHidden })
   }
 
   const toSidebar = () => {
@@ -425,10 +432,11 @@ export const run = async (argv: readonly string[]): Promise<void> => {
         ui.help = !ui.help
         return
       case 'sidebar':
-        ui.sidebarHidden = !ui.sidebarHidden
+        toggleSidebar()
         return
       case 'mouse':
         term.setMouse(!term.mouse)
+        savePrefs(statePath, { mouse: term.mouse })
         return notify(term.mouse ? 'Mouse on. Hold Shift to select text.' : 'Mouse off.', S.ok)
       case 'export':
         return exportScope()
@@ -532,7 +540,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
       if (item) openChannel(item.id, 'list')
     } else if (name === 'escape' || name === 'backspace' || name === 'left') toList()
     else if (s === 'b') {
-      ui.sidebarHidden = !ui.sidebarHidden
+      toggleSidebar()
       toList()
     } else if (s === '?') ui.help = !ui.help
     else if (printable(s, key)) {
@@ -591,7 +599,7 @@ export const run = async (argv: readonly string[]): Promise<void> => {
     else if (s === 'n') searchStep(-1)
     else if (s === 'N') searchStep(1)
     else if (s === 's') void toggleResolved().catch(fail)
-    else if (s === 'b') ui.sidebarHidden = !ui.sidebarHidden
+    else if (s === 'b') toggleSidebar()
     else if (s === '?') ui.help = !ui.help
     else if (s === 'i' || s === 'a') toComposer()
     else if (printable(s, key)) {
