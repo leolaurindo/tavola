@@ -41,6 +41,27 @@ export const createEditor = () => {
     return i
   }
 
+  /** Snaps a UTF-16 index down to the nearest grapheme boundary. */
+  const snap = (i: number) => boundaries().findLast((b) => b <= i) ?? 0
+
+  /** Moves the caret to the same column on the previous/next logical (`\n`) line. */
+  const verticalMove = (dir: -1 | 1): boolean => {
+    const lineStart = text.lastIndexOf('\n', caret - 1) + 1
+    const col = caret - lineStart
+    if (dir === -1) {
+      if (lineStart === 0) return false
+      const prevStart = text.lastIndexOf('\n', lineStart - 2) + 1
+      set(text, snap(prevStart + Math.min(col, lineStart - 1 - prevStart)))
+      return true
+    }
+    const lineEnd = text.indexOf('\n', caret)
+    if (lineEnd === -1) return false
+    const nextEnd = text.indexOf('\n', lineEnd + 1)
+    const nextLen = (nextEnd === -1 ? text.length : nextEnd) - (lineEnd + 1)
+    set(text, snap(lineEnd + 1 + Math.min(col, nextLen)))
+    return true
+  }
+
   return {
     get text() {
       return text
@@ -48,6 +69,11 @@ export const createEditor = () => {
     get caret() {
       return caret
     },
+    setText: (next: string) => set(next, next.length),
+    /** Returns false when already on the first line. */
+    lineUp: () => verticalMove(-1),
+    /** Returns false when already on the last line. */
+    lineDown: () => verticalMove(1),
     insert: (s: string) => set(text.slice(0, caret) + s + text.slice(caret), caret + s.length),
     backspace: () => {
       const p = prevBoundary()

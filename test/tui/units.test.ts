@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { codeBlocks, links, quote } from '../../cli/tui/content.ts'
 import { createEditor } from '../../cli/tui/editor.ts'
 import { renderMarkdown } from '../../cli/tui/markdown.ts'
 import { createSseParser } from '../../cli/tui/sse.ts'
 import { createStore, MAX_MESSAGES_PER_CHANNEL } from '../../cli/tui/store.ts'
 import { fit, lineWidth, strWidth, truncate, wrap } from '../../cli/tui/text.ts'
+import { layoutComposer, switcherItems } from '../../cli/tui/view.ts'
 import type { Channel, Message } from '../../shared/types.ts'
 
 const plain = (text: string) => [{ text, style: '' }]
@@ -147,5 +149,58 @@ describe('tui store', () => {
       maxAgentTurns: 4,
     })
     assert.deepEqual(s.sidebar().map((i) => i.label), ['# alpha', '# zeta', '@ claude-1'])
+  })
+})
+
+describe('tui editor multi-line', () => {
+  it('moves the caret between logical lines keeping the column', () => {
+    const e = createEditor()
+    e.insert('abcdef\nxy\nlonger line')
+    assert.equal(e.lineUp(), true) // to "xy", column clamped
+    assert.equal(e.caret, 'abcdef\nxy'.length)
+    assert.equal(e.lineUp(), true)
+    assert.equal(e.caret, 2)
+    assert.equal(e.lineUp(), false)
+    assert.equal(e.lineDown(), true)
+    assert.equal(e.lineDown(), true)
+    assert.equal(e.lineDown(), false)
+  })
+})
+
+describe('tui composer layout', () => {
+  it('wraps, honours newlines and keeps the caret row visible', () => {
+    const l = layoutComposer('hello world\nab', 'hello world\nab'.length, 5, 6)
+    assert.deepEqual(l.rows, ['hello', ' worl', 'd', 'ab'])
+    assert.deepEqual([l.caretRow, l.caretCol], [3, 2])
+    const clipped = layoutComposer('1\n2\n3\n4', 7, 10, 2)
+    assert.deepEqual(clipped.rows, ['3', '4'])
+    assert.equal(clipped.caretRow, 1)
+  })
+})
+
+describe('tui content', () => {
+  const m = msg(1, { body: 'see https://a.b/c and [x](https://d.e)\n```ts\nconst a = 1\n```\n```\nb()\n```' })
+  it('extracts code blocks and links', () => {
+    assert.deepEqual(codeBlocks(m.body), ['const a = 1', 'b()'])
+    assert.deepEqual(links(m.body), ['https://a.b/c', 'https://d.e'])
+  })
+  it('quotes messages for a reply', () => {
+    assert.equal(quote([msg(1, { body: 'one\n\ntwo' })]), '> @claude:\n> one\n>\n> two\n\n')
+  })
+})
+
+describe('tui switcher', () => {
+  it('fuzzy-matches channels and threads', () => {
+    const s = createStore('leo')
+    s.loadSnapshot({
+      channels: [channel('general'), channel('frontend')],
+      threads: [{ id: 't1', channelId: 'general', title: 'Auth refactor', summary: '', status: 'open', updatedAt: 1, updatedBy: 'x' }],
+      actors: [],
+      latestSeq: 0,
+      maxAgentTurns: 4,
+    })
+    assert.deepEqual(switcherItems(s, 'front').map((i) => i.channelId), ['frontend'])
+    assert.equal(switcherItems(s, 'atrf')[0]?.threadId, 't1')
+    assert.equal(switcherItems(s, '').length, 3)
   })
 })

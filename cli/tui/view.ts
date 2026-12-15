@@ -6,13 +6,28 @@ import type { Store } from './store.ts'
 import { providerStyle, S } from './style.ts'
 import { fit, graphemes, graphemeWidth, type Line, lineWidth, strWidth, truncate, wrap } from './text.ts'
 
+/** Where keys go: typing in the composer, shortcuts on the message list, or the sidebar. */
+export type Focus = 'composer' | 'list' | 'sidebar'
+
 export type Ui = {
   channelId: string | null
   threadId: string | null
   /** Rows scrolled up from the bottom of the message pane. */
   scroll: number
-  /** Message id highlighted in selection mode, or null when typing. */
+  focus: Focus
+  /** Sidebar cursor (index into store.sidebar()) while the sidebar has focus. */
+  sideIndex: number
+  sidebarHidden: boolean
+  /** List cursor (message id) while the list has focus. */
   selected: string | null
+  /** Visual-selection anchor (message id); the range runs from here to `selected`. */
+  visual: string | null
+  /** Pending one-key menu after `y`. */
+  menu: 'copy' | null
+  /** Ctrl+K quick switcher. */
+  switcher: { editor: Editor; index: number } | null
+  /** `/` search: `typing` while the query is being entered. */
+  search: { editor: Editor; typing: boolean } | null
   connected: boolean
   help: boolean
   notice: { text: string; style: string } | null
@@ -24,25 +39,42 @@ type Row = { line: Line; msgId?: string }
 export type Frame = {
   lines: Line[]
   cursor: { row: number; col: number } | null
-  /** Selectable message ids in display order (for ↑/↓ in selection mode). */
+  /** Message ids in display order (for list navigation). */
   selectable: string[]
   /** True when the pane shows the oldest loaded row (time to fetch older history). */
   atTop: boolean
+  /** Rows available to the message pane (for paging). */
+  bodyHeight: number
 }
+
+export type SwitchItem = { channelId: string; threadId: string | null; label: string; hint: string }
 
 const REPLIES_PREVIEW = 2
 const SIDEBAR_MIN_COLS = 70
+const COMPOSER_MAX_ROWS = 6
 
 const HELP: readonly string[] = [
-  '**Keys**',
-  '- `Enter` send · `Tab` complete @handle · `Ctrl+W` / `Ctrl+U` / `Ctrl+K` delete word / to start / to end',
-  '- `Ctrl+N` / `Ctrl+P` next / previous channel · `PgUp` / `PgDn` scroll',
-  '- `↑` on an empty composer selects messages; then `↑` / `↓` move, `Enter` opens the thread, `Esc` cancels',
-  '- `Esc` leaves a thread · `Ctrl+L` redraw · `Ctrl+C` quit',
+  '**Typing** (cursor in the composer)',
+  '- `Enter` send · `Alt+Enter` / `Ctrl+J` new line · `Ctrl+G` write in $EDITOR · `Tab` complete @handle',
+  '- `Ctrl+P` / `Ctrl+N` previous / next sent message · readline editing: `Ctrl+A E W U K`, `Alt+B F`',
+  '- `↑` on an empty composer or `Esc` → move to the messages',
+  '',
+  '**Messages** (a message is highlighted)',
+  '- `↑↓` or `j k` move · `g G` oldest / newest · `PgUp PgDn` jump · `Enter` open thread · `r` reply',
+  '- `y` copy menu (`yy` message) · `Y` copy thread · `e` export to Markdown · `>` quote into composer',
+  '- `v` or `Shift+↑↓` select a range, then `y` copy · `e` export · `>` quote',
+  '- `/` search, `n` / `N` older / newer match · `s` resolve / reopen thread · `i` or just type → back to typing',
+  '- `←` / `Backspace` go up a level (thread → channel → sidebar) · `→` / `Enter` go in',
+  '- `Esc` backs out: selection → thread → typing · `b` show / hide the sidebar',
+  '',
+  '**Anywhere**',
+  '- `Ctrl+K` jump to channel / DM / thread · `Alt+↑↓` previous / next channel · `Alt+1…9` channel N',
+  '- `Alt+Shift+↑↓` next channel with unread · `Ctrl+L` redraw · `Ctrl+Z` suspend · `Ctrl+C` / `Ctrl+D` quit',
   '',
   '**Commands**',
-  '- `/c <channel>` switch channel · `/dm <handle> <message>` direct message',
-  '- `/resolve` · `/reopen` the open thread · `/help` toggle this help · `/quit`',
+  '- `/c <channel>` switch · `/dm <handle> <message>` · `/resolve` · `/reopen` · `/export` · `/help` · `/quit`',
+  '',
+  'Press `Esc` or `?` to close.',
 ]
 
 // Hand-formatted on purpose: toLocaleDateString() pulls ~8 MB of ICU locale data into RSS.
@@ -70,7 +102,7 @@ const messageRows = (m: Message, width: number, indent: number, extra: Line = []
   const header: Line = [
     pad,
     { text: `@${m.authorHandle}`, style: providerStyle(m.authorProvider) },
-    { text: `  ${m.authorProvider === 'human' ? 'human' : m.authorProvider} · ${fmtTime(m.createdAt)}`, style: S.dim },
+    { text: `  ${m.authorProvider} · ${fmtTime(m.createdAt)}`, style: S.dim },
     ...extra,
   ]
   if (m.loopSuppressed) header.push({ text: '  ⏸ agents paused (anti-loop)', style: S.warn })
@@ -79,14 +111,21 @@ const messageRows = (m: Message, width: number, indent: number, extra: Line = []
   return rows
 }
 
+/** Messages in the current scope (thread or channel), oldest first. */
+export const scopeMessages = (store: Store, ui: Ui): Message[] => {
+  const all = store.messages.get(ui.channelId ?? '') ?? []
+  return ui.threadId ? all.filter((m) => m.id === ui.threadId || m.threadId === ui.threadId) : all
+}
+
 const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
-  if (ui.help) return HELP.flatMap((l) => renderMarkdown(l).flatMap((x) => wrap(x, width))).map((line) => ({ line }))
   if (!ui.channelId) return [{ line: [{ text: 'No channels yet — waiting for the board…', style: S.dim }] }]
   const all = store.messages.get(ui.channelId) ?? []
   const rows: Row[] = []
   const blank = (): Row => ({ line: [] })
 
-  if (store.hasOlder.get(ui.channelId)) rows.push({ line: [{ text: '  ↑ older messages (scroll up to load)', style: S.dim }] })
+  if (store.hasOlder.get(ui.channelId) && !ui.threadId) {
+    rows.push({ line: [{ text: '  ↑ older messages (keep going up to load)', style: S.dim }] })
+  }
 
   if (ui.threadId) {
     const meta = store.threads.get(ui.threadId)
@@ -95,9 +134,7 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
       for (const l of renderMarkdown(meta.summary)) for (const w of wrap(l, width)) rows.push({ line: w })
       rows.push(blank())
     }
-    for (const m of all.filter((x) => x.id === ui.threadId || x.threadId === ui.threadId)) {
-      rows.push(...messageRows(m, width, m.id === ui.threadId ? 0 : 2), blank())
-    }
+    for (const m of scopeMessages(store, ui)) rows.push(...messageRows(m, width, m.id === ui.threadId ? 0 : 2), blank())
     if (!all.some((x) => x.id === ui.threadId)) rows.push({ line: [{ text: 'Loading thread…', style: S.dim }] })
     return rows
   }
@@ -113,7 +150,7 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
     const hidden = group.replies.length - REPLIES_PREVIEW
     if (hidden > 0) {
       rows.push({
-        line: [{ text: `  ↳ ${hidden} earlier repl${hidden === 1 ? 'y' : 'ies'} — select & Enter to open`, style: S.dim }],
+        line: [{ text: `  ↳ ${hidden} earlier repl${hidden === 1 ? 'y' : 'ies'} — Enter to open the thread`, style: S.dim }],
         msgId: group.root.id,
       })
     }
@@ -121,6 +158,72 @@ const buildRows = (store: Store, ui: Ui, width: number): Row[] => {
     rows.push(blank())
   }
   if (all.length === 0) rows.push({ line: [{ text: 'No messages yet. Say hi!', style: S.dim }] })
+  return rows
+}
+
+/** Subsequence fuzzy match; lower score is better, null when it doesn't match. */
+const fuzzy = (text: string, query: string): number | null => {
+  if (!query) return 0
+  const t = text.toLowerCase()
+  const sub = t.indexOf(query)
+  if (sub !== -1) return sub
+  let i = 0
+  for (const ch of t) if (ch === query[i]) i += 1
+  return i === query.length ? 100 + t.length : null
+}
+
+/** Ctrl+K candidates: channels, DMs and threads (open first), filtered by the query. */
+export const switcherItems = (store: Store, query: string): SwitchItem[] => {
+  const q = query.trim().toLowerCase()
+  const items: SwitchItem[] = store.sidebar().map((s) => ({
+    channelId: s.id,
+    threadId: null,
+    label: s.label,
+    hint: s.kind === 'dm' ? 'direct' : 'channel',
+  }))
+  const threads = [...store.threads.values()].sort((a, b) =>
+    a.status === b.status ? b.updatedAt - a.updatedAt : a.status === 'open' ? -1 : 1,
+  )
+  for (const t of threads) {
+    if (!store.channels.has(t.channelId)) continue
+    items.push({
+      channelId: t.channelId,
+      threadId: t.id,
+      label: `◆ ${t.title || t.id}`,
+      hint: `#${t.channelId}${t.status === 'resolved' ? ' ✓' : ''}`,
+    })
+  }
+  return items
+    .map((it) => ({ it, score: fuzzy(`${it.label} ${it.hint}`, q) }))
+    .filter((x) => x.score !== null)
+    .sort((a, b) => a.score! - b.score!)
+    .map((x) => x.it)
+}
+
+const switcherRows = (store: Store, ui: Ui, width: number, height: number): Row[] => {
+  const sw = ui.switcher!
+  const items = switcherItems(store, sw.editor.text)
+  sw.index = Math.max(0, Math.min(sw.index, items.length - 1))
+  const rows: Row[] = [
+    { line: [{ text: 'Jump to', style: S.section }] },
+    { line: [{ text: '› ', style: S.bold }, { text: sw.editor.text, style: '' }] },
+    { line: [] },
+  ]
+  const room = Math.max(1, height - rows.length)
+  const start = Math.max(0, Math.min(sw.index - Math.floor(room / 2), items.length - room))
+  items.slice(start, start + room).forEach((it, i) => {
+    const active = start + i === sw.index
+    const line = fit(
+      [
+        { text: active ? '▌ ' : '  ', style: S.mention },
+        { text: it.label, style: active ? S.bold : '' },
+        { text: `  ${it.hint}`, style: S.dim },
+      ],
+      width,
+    )
+    rows.push({ line: active ? line.map((s) => ({ ...s, style: S.selected + s.style })) : line })
+  })
+  if (items.length === 0) rows.push({ line: [{ text: '  no matches', style: S.dim }] })
   return rows
 }
 
@@ -139,21 +242,25 @@ const presence = (a: Actor): Line => {
 const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Line[] => {
   const out: Line[] = [[{ text: 'CHANNELS', style: S.section }]]
   let dmHeader = false
-  for (const item of store.sidebar()) {
+  store.sidebar().forEach((item, i) => {
     if (item.kind === 'dm' && !dmHeader) {
       out.push([], [{ text: 'DIRECT', style: S.section }])
       dmHeader = true
     }
     const n = store.unread.get(item.id) ?? 0
     const badge = n > 0 ? ` ${n > 99 ? '99+' : n}` : ''
-    const label = fit([{ text: item.label, style: '' }], width - strWidth(badge))
-    const active = item.id === ui.channelId
+    const num = i < 9 ? `${i + 1} ` : '  '
+    const label = fit([{ text: num, style: S.dim }, { text: item.label, style: '' }], width - strWidth(badge))
+    if (ui.focus === 'sidebar' && i === ui.sideIndex) {
+      out.push(fit([...label, { text: badge, style: '' }], width).map((s) => ({ ...s, style: S.selected + S.bold })))
+      return
+    }
     out.push(
-      active
+      item.id === ui.channelId
         ? fit([...label, { text: badge, style: '' }], width).map((s) => ({ ...s, style: S.activeItem }))
         : [...label, { text: badge, style: S.unread }],
     )
-  }
+  })
   if (ui.channelId) {
     const members = store.members(ui.channelId, ui.threadId)
     if (members.length > 0) {
@@ -164,20 +271,51 @@ const buildSidebar = (store: Store, ui: Ui, width: number, height: number): Line
   return out.slice(0, height)
 }
 
-const composerLine = (editor: Editor, prompt: Line, width: number): { line: Line; col: number } => {
-  const avail = Math.max(1, width - lineWidth(prompt))
-  const shown = editor.text.replace(/\n/g, '↵')
-  // Scroll horizontally so the caret stays visible.
-  const before = graphemes(shown.slice(0, editor.caret))
-  let start = before.length
-  let used = 0
-  while (start > 0 && used + graphemeWidth(before[start - 1]!) < avail) {
-    start -= 1
-    used += graphemeWidth(before[start]!)
+/**
+ * Lays out a (possibly multi-line) draft: hard-wraps at `width`, keeps the caret row visible
+ * within `maxRows`, and returns the caret's row/column.
+ */
+export const layoutComposer = (
+  text: string,
+  caret: number,
+  width: number,
+  maxRows: number,
+): { rows: string[]; caretRow: number; caretCol: number } => {
+  const rows: string[] = ['']
+  let col = 0
+  let index = 0
+  let caretRow = 0
+  let caretCol = 0
+  for (const g of graphemes(text)) {
+    if (index === caret) {
+      caretRow = rows.length - 1
+      caretCol = col
+    }
+    index += g.length
+    if (g === '\n') {
+      rows.push('')
+      col = 0
+      continue
+    }
+    const w = graphemeWidth(g)
+    if (col + w > width) {
+      rows.push('')
+      col = 0
+    }
+    rows[rows.length - 1] += g
+    col += w
   }
-  const visible = before.slice(start).join('') + shown.slice(editor.caret)
-  const body = truncate([{ text: visible, style: '' }], avail)
-  return { line: [...prompt, ...body], col: lineWidth(prompt) + used }
+  if (index <= caret) {
+    caretRow = rows.length - 1
+    caretCol = col
+    if (caretCol >= width) {
+      rows.push('')
+      caretRow += 1
+      caretCol = 0
+    }
+  }
+  const first = Math.max(0, Math.min(caretRow - maxRows + 1, rows.length - maxRows))
+  return { rows: rows.slice(first, first + maxRows), caretRow: caretRow - first, caretCol }
 }
 
 const scopeLabel = (store: Store, ui: Ui): string => {
@@ -189,20 +327,47 @@ const scopeLabel = (store: Store, ui: Ui): string => {
   return `${base} › ${meta?.title || 'thread'}${meta?.status === 'resolved' ? ' ✓' : ''}`
 }
 
-const hints = (ui: Ui): string =>
-  ui.selected
-    ? '↑/↓ move · Enter open thread · Esc cancel'
-    : ui.threadId
-      ? 'Esc back · /resolve · /reopen · PgUp/PgDn scroll · /help'
-      : 'Ctrl+N/P channels · ↑ select · Tab @complete · /help · Ctrl+C quit'
+const statusLine = (ui: Ui, rangeSize: number): Line => {
+  const badge = (text: string): Line[number] => ({ text: ` ${text} `, style: S.header })
+  const hint = (text: string): Line[number] => ({ text: ` ${text}`, style: S.dim })
+  if (ui.notice) return [{ text: ` ${ui.notice.text}`, style: ui.notice.style }]
+  if (ui.switcher) return [badge('JUMP'), hint('type to filter · ↑↓ choose · Enter open · Esc close')]
+  if (ui.search?.typing) return [badge('SEARCH'), hint('Enter find · Esc cancel')]
+  if (ui.help) return [hint('Esc or ? to close help')]
+  if (ui.menu === 'copy') {
+    return [badge('COPY'), hint('y message · t thread · c code blocks · l links · Esc cancel')]
+  }
+  if (ui.visual) {
+    return [badge(`VISUAL · ${rangeSize} message${rangeSize === 1 ? '' : 's'}`), hint('↑↓ extend · y copy · e export · > quote · Esc cancel')]
+  }
+  if (ui.focus === 'sidebar') {
+    return [badge('CHANNELS'), hint('↑↓ move · Enter / → open · Esc / Backspace back · b hide sidebar · type to write')]
+  }
+  if (ui.focus === 'list') {
+    return [
+      badge('MESSAGES'),
+      hint(`↑↓ move · Enter ${ui.threadId ? 'reply' : 'thread'} · ← back · y copy · e export · v select · / search · ? help`),
+    ]
+  }
+  const scrolled = ui.scroll > 0 ? `↓ ${ui.scroll} rows below · ` : ''
+  return [hint(`${scrolled}Enter send · Alt+Enter newline · Ctrl+G editor · ↑ messages · Ctrl+K jump · /help · Ctrl+D quit`)]
+}
 
 export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows: number): Frame => {
-  const showSidebar = cols >= SIDEBAR_MIN_COLS
-  const sideW = showSidebar ? Math.min(28, Math.floor(cols / 4)) : 0
+  // Hidden sidebar still appears while it has focus (← from the list).
+  const showSidebar = ui.focus === 'sidebar' || (cols >= SIDEBAR_MIN_COLS && !ui.sidebarHidden)
+  const sideW = showSidebar ? Math.min(28, Math.floor(cols / (cols >= SIDEBAR_MIN_COLS ? 4 : 2))) : 0
   // Row layout: [' ' sidebar ' │'] + selection gutter (1) + pane + right margin (1).
   const paneX = showSidebar ? sideW + 3 : 0
   const paneW = Math.max(10, cols - paneX - 2)
-  const bodyH = Math.max(1, rows - 3)
+
+  // Composer (bottom; grows with multi-line drafts) or the search prompt.
+  const searching = ui.search?.typing ? ui.search.editor : null
+  const prompt = searching ? '/' : `${truncate([{ text: scopeLabel(store, ui), style: '' }], 24)[0]?.text ?? ''} › `
+  const promptW = strWidth(prompt) + 1
+  const source = searching ?? editor
+  const comp = layoutComposer(source.text, source.caret, Math.max(5, cols - promptW - 1), searching ? 1 : COMPOSER_MAX_ROWS)
+  const bodyH = Math.max(1, rows - 2 - comp.rows.length)
 
   // Header
   const left: Line = [{ text: ' Távola ', style: S.header }, { text: ` ${scopeLabel(store, ui)} `, style: S.header }]
@@ -214,10 +379,26 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
   const gap = { text: ' '.repeat(Math.max(0, cols - lineWidth(leftFit) - lineWidth(right))), style: S.header }
   const header = fit([...leftFit, gap, ...right], cols, S.header)
 
-  // Message pane (bottom-anchored)
-  const all = buildRows(store, ui, paneW)
-  const maxScroll = Math.max(0, all.length - bodyH)
-  if (ui.selected) {
+  // Message pane (bottom-anchored), help, or the switcher overlay.
+  const all: Row[] = ui.switcher
+    ? switcherRows(store, ui, paneW, bodyH)
+    : ui.help
+      ? HELP.flatMap((l) => renderMarkdown(l).flatMap((x) => wrap(x, paneW))).map((line) => ({ line }))
+      : buildRows(store, ui, paneW)
+  const selectable = [...new Set(all.filter((r) => r.msgId).map((r) => r.msgId!))]
+
+  let highlighted = new Set<string>()
+  if (ui.focus === 'list' && ui.selected && !ui.switcher && !ui.help) {
+    if (ui.visual && selectable.includes(ui.visual)) {
+      const [a, b] = [selectable.indexOf(ui.visual), selectable.indexOf(ui.selected)].sort((x, y) => x - y)
+      highlighted = new Set(selectable.slice(a, b! + 1))
+    } else highlighted = new Set([ui.selected])
+  }
+
+  const overlay = Boolean(ui.switcher || ui.help)
+  if (overlay) ui.scroll = 0
+  else if (ui.focus === 'list' && ui.selected) {
+    // Keep the list cursor on screen.
     const first = all.findIndex((r) => r.msgId === ui.selected)
     const last = all.findLastIndex((r) => r.msgId === ui.selected)
     if (first !== -1) {
@@ -226,16 +407,17 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
       else if (last >= top + bodyH) ui.scroll = Math.max(0, all.length - 1 - last)
     }
   }
+  const maxScroll = Math.max(0, all.length - bodyH)
   ui.scroll = Math.max(0, Math.min(ui.scroll, maxScroll))
-  const end = all.length - ui.scroll
+  const end = overlay ? Math.min(all.length, bodyH) : all.length - ui.scroll
   const visible = all.slice(Math.max(0, end - bodyH), end)
-  const padTop = bodyH - visible.length
+  const padTop = overlay ? 0 : bodyH - visible.length
   const sidebar = showSidebar ? buildSidebar(store, ui, sideW, bodyH) : []
 
   const lines: Line[] = [header]
   for (let i = 0; i < bodyH; i += 1) {
     const row = i >= padTop ? visible[i - padTop] : undefined
-    const sel = row?.msgId !== undefined && row.msgId === ui.selected
+    const sel = row?.msgId !== undefined && highlighted.has(row.msgId)
     const gutter = { text: sel ? '▌' : ' ', style: S.mention }
     const pane = fit(row?.line ?? [], paneW)
     const side: Line = showSidebar
@@ -244,17 +426,25 @@ export const render = (store: Store, ui: Ui, editor: Editor, cols: number, rows:
     lines.push([...side, gutter, ...(sel ? pane.map((s) => ({ ...s, style: S.selected + s.style })) : pane), { text: ' ', style: '' }])
   }
 
-  // Status + composer
-  const notice = ui.notice ?? { text: ui.scroll > 0 ? `↓ ${ui.scroll} rows below · ${hints(ui)}` : hints(ui), style: S.dim }
-  lines.push(fit([{ text: ` ${notice.text}`, style: notice.style }], cols))
-  const prompt: Line = [{ text: ` ${scopeLabel(store, ui)} `, style: S.dim }, { text: '› ', style: S.bold }]
-  const comp = composerLine(editor, prompt, cols - 1)
-  lines.push(fit(comp.line, cols))
+  lines.push(fit(statusLine(ui, highlighted.size), cols))
+  const promptStyle = ui.focus === 'composer' || searching ? S.bold : S.dim
+  comp.rows.forEach((text, i) => {
+    const lead = i === 0 ? { text: ` ${prompt}`, style: promptStyle } : { text: ' '.repeat(promptW), style: '' }
+    lines.push(fit([lead, { text, style: ui.focus === 'composer' || searching ? '' : S.dim }], cols))
+  })
+
+  const typing = searching || (ui.focus === 'composer' && !ui.switcher && !ui.help)
+  let cursor: Frame['cursor'] = typing ? { row: rows - comp.rows.length + comp.caretRow, col: promptW + comp.caretCol } : null
+  if (ui.switcher) {
+    const inputRow = 1 + 1 // header + "Jump to"
+    cursor = { row: inputRow, col: paneX + 1 + 2 + strWidth(ui.switcher.editor.text.slice(0, ui.switcher.editor.caret)) }
+  }
 
   return {
     lines: lines.map((l) => fit(l, cols)),
-    cursor: ui.selected ? null : { row: rows - 1, col: comp.col },
-    selectable: [...new Set(all.filter((r) => r.msgId).map((r) => r.msgId!))],
+    cursor,
+    selectable: overlay ? [] : selectable,
     atTop: end - bodyH <= 0,
+    bodyHeight: bodyH,
   }
 }

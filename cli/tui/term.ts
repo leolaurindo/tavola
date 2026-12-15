@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { emitKeypressEvents, type Interface } from 'node:readline'
 import { RESET } from './style.ts'
 import type { Line } from './text.ts'
@@ -12,6 +13,10 @@ export type Key = {
 
 export const toAnsi = (line: Line): string => line.map((s) => `${RESET}${s.style}${s.text}`).join('') + RESET
 
+// Alternate screen, bracketed paste, no autowrap (so the last cell never scrolls), clear.
+const ENTER = '\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[H\x1b[2J'
+const LEAVE = '\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l'
+
 /**
  * Full-screen terminal session: alternate screen, raw keypress input, bracketed paste and a
  * line-diffing renderer that only rewrites rows that changed since the previous frame.
@@ -19,12 +24,20 @@ export const toAnsi = (line: Line): string => line.map((s) => `${RESET}${s.style
 export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output: NodeJS.WriteStream = process.stdout) => {
   let prev: string[] = []
   let active = false
+  let onRedraw: () => void = () => {}
 
-  const restore = () => {
+  const enter = () => {
+    active = true
+    prev = []
+    if (input.isTTY) input.setRawMode(true)
+    input.resume()
+    output.write(ENTER)
+  }
+
+  const leave = () => {
     if (!active) return
     active = false
-    // Disable bracketed paste, re-enable autowrap, show cursor, leave alternate screen.
-    output.write('\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l')
+    output.write(LEAVE)
     if (input.isTTY) input.setRawMode(false)
     input.pause()
   }
@@ -37,25 +50,22 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
       return output.rows || 24
     },
 
-    start: (onKey: (str: string | undefined, key: Key) => void, onResize: () => void) => {
-      active = true
+    start: (onKey: (str: string | undefined, key: Key) => void, redraw: () => void) => {
+      onRedraw = redraw
       // Short ESC timeout so a lone Escape reacts fast (readline's default is 500 ms).
       emitKeypressEvents(input, { escapeCodeTimeout: 50 } as unknown as Interface)
-      if (input.isTTY) input.setRawMode(true)
       input.on('keypress', onKey)
-      input.resume()
       output.on('resize', () => {
         prev = []
         output.write('\x1b[2J')
-        onResize()
+        onRedraw()
       })
-      // Enter alternate screen, enable bracketed paste, disable autowrap (no scroll on last cell).
-      output.write('\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[H\x1b[2J')
-      process.on('exit', restore)
+      enter()
+      process.on('exit', leave)
       // Never leave the user's terminal raw / on the alternate screen.
       for (const sig of ['SIGTERM', 'SIGHUP'] as const) process.on(sig, () => process.exit(0))
       const crash = (err: unknown) => {
-        restore()
+        leave()
         process.stderr.write(`tavola tui crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`)
         process.exit(1)
       }
@@ -64,6 +74,7 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
     },
 
     draw: (lines: readonly Line[], cursor: { row: number; col: number } | null) => {
+      if (!active) return
       let buf = '\x1b[?25l'
       const next = lines.map(toAnsi)
       for (let i = 0; i < Math.max(next.length, prev.length); i += 1) {
@@ -81,7 +92,29 @@ export const createTerminal = (input: NodeJS.ReadStream = process.stdin, output:
       output.write('\x1b[2J')
     },
 
-    restore,
+    /** Hands the real terminal to a foreground program (e.g. $EDITOR), then takes it back. */
+    runForeground: (command: string): number | null => {
+      leave()
+      try {
+        return spawnSync(command, { stdio: 'inherit', shell: true }).status
+      } finally {
+        enter()
+        onRedraw()
+      }
+    },
+
+    /** Ctrl+Z: restore the terminal and stop like a normal job; `fg` resumes. */
+    suspend: () => {
+      if (process.platform === 'win32') return
+      leave()
+      process.once('SIGCONT', () => {
+        enter()
+        onRedraw()
+      })
+      process.kill(process.pid, 'SIGTSTP')
+    },
+
+    restore: leave,
   }
 }
 
